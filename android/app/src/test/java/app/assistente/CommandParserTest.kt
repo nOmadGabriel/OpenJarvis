@@ -47,4 +47,35 @@ class CommandParserTest {
         check(Command.Unknown("volta às aulas"), "volta às aulas")
         check(Command.Unknown(""), "", "  ")
     }
+
+    private fun search(vararg phrases: String) =
+        phrases.forEach { assertEquals(it, Command.Search(it), CommandParser.parse(it)) }
+
+    @Test
+    fun `perguntas viram pesquisa`() {
+        search(
+            "Por que o céu é azul?", "Me explique a Revolução Francesa", "Pesquise carros elétricos no Brasil",
+            "Quem foi Santos Dumont?", "O que é inflação", "Fale sobre buracos negros", "Qual a altura do Everest?",
+            "Que horas são em Tóquio?", "Que dia é o Carnaval?", "Qual a data da independência do Brasil",
+            "Quem canta Evidências?", "Compare café e chá", "previsão do tempo para amanhã", "Como fazer pão de queijo?",
+        )
+    }
+
+    @Test
+    fun `assunto pessoal ou solto nao vai para a internet`() {
+        listOf(
+            "Que horas é minha consulta?", "Quando é o meu dentista", "Desmarque o dentista", "que legal", "bom dia",
+            "Fale do meu compromisso de amanhã", "qual é a minha senha do banco",
+        ).forEach { assertEquals(it, Command.Unknown(it), CommandParser.parse(it)) }
+    }
+
+    @Test
+    fun `quando encerrar a conversa da pesquisa`() {
+        listOf("não", "Não, obrigado.", "chega", "tá bom", "não precisa", "só isso").forEach {
+            assertEquals(it, true, CommandParser.endsConversation(it))
+        }
+        listOf("sim", "quero", "não entendi, explique melhor", "por que não?", "pode ser").forEach {
+            assertEquals(it, false, CommandParser.endsConversation(it))
+        }
+    }
 }

@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.View
 import android.view.WindowInsets
 import android.widget.LinearLayout
 import java.time.LocalDateTime
@@ -23,9 +24,9 @@ class LockActivity : Activity() {
     private val tick = object : Runnable {
         override fun run() {
             update()
-            val stage = Status.current.stage
-            idleTicks = if (stage == Status.Stage.WAITING || stage == Status.Stage.OFF) idleTicks + 1 else 0
-            if (idleTicks > IDLE_TICKS) finish() else main.postDelayed(this, TICK_MS)
+            idleTicks = if (Status.current.talking) 0 else idleTicks + 1
+            // Uma resposta de pesquisa fica mais tempo, para dar para ler.
+            if (idleTicks > if (Status.current.answer == null) IDLE_TICKS else READING_TICKS) finish() else main.postDelayed(this, TICK_MS)
         }
     }
 
@@ -37,22 +38,23 @@ class LockActivity : Activity() {
         val date = ui.centered("", 18f)
         val ring = RingView(this, ui.accent, R.drawable.ic_mic)
         val message = ui.centered("", 22f, 800)
+        val answer = AnswerView(ui) { link ->
+            unlock { startActivity(Intent(Intent.ACTION_VIEW, link)) }
+        }
+        val card = ui.card(4).apply {
+            addView(ui.centered(prefs.name, 16f, 700, ui.accent))
+            addView(message)
+        }
+        ring.contentDescription = "Parar de falar"
+        ring.setOnClickListener { if (Status.current.talking) VoiceService.talk(this) }
         val content = ui.column().apply {
             addView(clock)
             addView(date)
             addView(ring, ui.wide(0, 1f))
+            addView(card, ui.wide())
+            addView(answer, ui.wide(0, 1.8f))
             addView(
-                ui.card(4).apply {
-                            addView(ui.centered(prefs.name, 16f, 700, ui.accent))
-                    addView(message)
-                },
-                ui.wide(),
-            )
-            addView(
-                ui.button("Desbloquear", Palette.BACKGROUND) {
-                    getSystemService(KeyguardManager::class.java).requestDismissKeyguard(this@LockActivity, null)
-                    finish()
-                },
+                ui.button("Desbloquear", Palette.BACKGROUND) { unlock {} },
                 LinearLayout.LayoutParams(ui.wide()).apply { topMargin = ui.dp(12) },
             )
         }
@@ -67,14 +69,31 @@ class LockActivity : Activity() {
             clock.text = now.format(DateTimeFormatter.ofPattern("H:mm"))
             date.text = longDate(now)
             val status = Status.current
-            ring.talking = status.stage == Status.Stage.LISTENING || status.stage == Status.Stage.REPLYING
+            ring.talking = status.talking
+            content.keepScreenOn = status.talking
+            answer.show(status.answer)
+            card.visibility = if (status.answer == null) View.VISIBLE else View.GONE
+            clock.textSize = if (status.answer == null) 84f else 48f
             message.text = when {
                 status.reply != null -> status.reply
                 status.stage == Status.Stage.LISTENING -> "Ouvindo você"
+                status.stage == Status.Stage.SEARCHING -> "Pesquisando"
                 else -> "Certo."
             }
         }
         update()
+    }
+
+    private fun unlock(then: () -> Unit) {
+        getSystemService(KeyguardManager::class.java).requestDismissKeyguard(
+            this,
+            object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() {
+                    runCatching(then)
+                    finish()
+                }
+            },
+        )
     }
 
     override fun onStart() {
@@ -91,6 +110,7 @@ class LockActivity : Activity() {
     companion object {
         private const val TICK_MS = 200L
         private const val IDLE_TICKS = 12
+        private const val READING_TICKS = 100
 
         /** Se o Android não deixar abrir a tela, a conversa continua só por voz. */
         fun show(context: Context) {

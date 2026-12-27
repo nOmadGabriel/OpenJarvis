@@ -7,6 +7,7 @@ sealed interface Command {
     data class Schedule(val draft: Draft) : Command
     data class ReadDay(val date: LocalDate) : Command
     data object NextAppointment : Command
+    data class Search(val question: String) : Command
     data class Play(val query: String) : Command
     data object Resume : Command
     data object Pause : Command
@@ -38,10 +39,10 @@ object CommandParser {
         ) to Command.Resume,
         Regex(
             "(?:que musica (?:e|esta tocando|ta tocando).*|qual (?:e )?(?:o nome d)?(?:a |essa |esta )musica.*" +
-                "|(?:o )?que (?:esta|ta) tocando.*|quem (?:esta cantando|ta cantando|canta).*)",
+                "|(?:o )?que (?:esta|ta) tocando.*|quem (?:esta|ta) cantando.*|quem canta(?: (?:essa|esta|isso|aqui).*)?)",
         ) to Command.WhatIsPlaying,
-        Regex("(?:que horas sao.*|(?:me )?(?:diz|diga|fala|fale) (?:as|a) horas?.*|horas)") to Command.Time,
-        Regex("(?:que dia (?:e|da semana).*|qual (?:e )?(?:a )?data.*|que data e.*)") to Command.Date,
+        Regex("(?:que horas sao(?: agora| ai)?|(?:me )?(?:diz|diga|fala|fale) (?:as|a) horas?.*|horas)") to Command.Time,
+        Regex("(?:que dia (?:da semana )?(?:e )?(?:hoje|mesmo)?(?: hoje| mesmo)?|(?:qual (?:e )?(?:a )?|que )data(?: e| de)?(?: hoje)?)") to Command.Date,
         Regex("(?:(?:qual (?:e )?(?:o )?)?seu nome|como voce se chama|quem e voce)") to Command.Name,
     )
     private val play = Regex(
@@ -62,6 +63,29 @@ object CommandParser {
             "|(?:tenho|tem) (?:algo|alguma coisa|algum compromisso|compromisso)(?: marcado)?" +
             "|meus compromissos)(?: $DAY)?(?: na (?:minha )?agenda)?",
     )
+
+    /** Só o que parece pergunta ou pedido de pesquisa vai para a internet; o resto fica no celular. */
+    private val question = Regex(
+        "(?:(?:voce )?(?:pode |poderia |consegue |quero que (?:voce )?)?(?:me )?" +
+            "(?:pesquis|procur|busc|expli[cq]|resum|dissert|compar|descrev|ensin)\\w* .+" +
+            "|(?:voce )?(?:pode |poderia )?(?:me )?(?:fala|fale|falar|conta|conte|contar|diz|diga|dizer) .+" +
+            "|(?:e )?(?:o que|oque|quem|qual|quais|quantos?|quantas?|quando|onde|como|por ?que|por qual|(?:para|pra|em) que" +
+            "|de onde|e verdade que|sera que|voce sabe|quero saber|existem?) .+" +
+            "|que (?:horas|dia|ano|pais|cidade|idioma|tipo|time|filme|livro|animal|temperatura) .+" +
+            "|(?:previsao do tempo|noticias?|resultado|cotacao|significado|receita)(?: .+)?)",
+    )
+    private val personal = Regex(
+        "\\b(?:agenda|calendario|compromissos?|lembretes?|desmar\\w+|remar\\w+" +
+            "|(?:meu|minha|meus|minhas) (?:consultas?|reuni\\w+|dentista|medic[oa]|exames?|voos?|senhas?|contas?))\\b",
+    )
+    private val enough = Regex(
+        "(?:agora )?(?:nao|chega|pare|parar|para|cancela|deixa|esquece|obrigad[oa]|valeu|ta bom|esta bom|so isso|tchau)" +
+            "(?: (?:nao|quero|precisa|obrigad[oa]|valeu|pra la|para la|jarvis|por favor|agora|isso|ja|e))*",
+    )
+
+    /** Encerra a conversa sobre uma pesquisa, sem confundir com "não entendi, explique melhor". */
+    fun endsConversation(spoken: String) =
+        enough.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
 
     fun parse(spoken: String, now: LocalDateTime = LocalDateTime.now()): Command {
         // `folded` tem os mesmos índices de `text`, então a busca mantém os acentos originais.
@@ -85,6 +109,7 @@ object CommandParser {
             val from = if (skip < group.value.length) group.range.first + skip else group.range.first
             return Command.Play(text.substring(start + from, start + group.range.last + 1))
         }
+        if (question.matches(body) && !personal.containsMatchIn(body)) return Command.Search(spoken.trim())
         return Command.Unknown(spoken.trim())
     }
 }

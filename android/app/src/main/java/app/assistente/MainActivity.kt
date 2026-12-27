@@ -28,6 +28,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -262,7 +263,6 @@ class MainActivity : Activity() {
     private fun home(): View {
         val toggle = ui.button("Ligar", Palette.RAISED, height = 44) { toggleService() }
         val ring = RingView(this, ui.accent, R.drawable.ic_mic).apply {
-            contentDescription = "Falar com ${prefs.name}"
             isClickable = true
             isFocusable = true
             setOnClickListener { if (Status.current.running) VoiceService.talk(context) else toggleService() }
@@ -271,25 +271,35 @@ class MainActivity : Activity() {
         val hint = ui.centered("", color = Palette.SOFT)
         val heard = bubble(Palette.mix(ui.accent, Palette.CARD, 0.24f), Gravity.END)
         val reply = bubble(Palette.RAISED, Gravity.START)
+        val card = ui.card(10).apply {
+            addView(heard)
+            addView(reply)
+        }
+        val answer = AnswerView(ui) { open(Intent(Intent.ACTION_VIEW, it)) }
         update = {
             val now = Status.current
             toggle.text = if (now.running) "Desligar" else "Ligar"
             ring.alpha = if (now.running) 1f else 0.4f
-            ring.talking = now.stage == Status.Stage.LISTENING || now.stage == Status.Stage.REPLYING
+            ring.talking = now.talking
+            ring.contentDescription = if (now.talking) "Parar de falar" else "Falar com ${prefs.name}"
+            answer.show(now.answer)
+            card.visibility = if (now.answer == null) View.VISIBLE else View.GONE
             phase.text = when (now.stage) {
                 Status.Stage.OFF -> "Descansando"
                 Status.Stage.WAITING -> "Pode falar"
                 Status.Stage.LISTENING -> "Ouvindo você"
+                Status.Stage.SEARCHING -> "Pesquisando"
                 Status.Stage.REPLYING -> "Respondendo"
             }
             hint.text = now.error ?: when (now.stage) {
                 Status.Stage.OFF -> "Toque em Ligar para ele ouvir"
                 Status.Stage.WAITING -> "Diga “Hey Jarvis” ou toque no anel"
-                else -> ""
+                Status.Stage.LISTENING -> ""
+                else -> "Toque no anel para parar"
             }
             val empty = now.heard == null && now.reply == null
             heard.text = if (empty) "Que horas são?" else now.heard
-            reply.text = if (empty) "Experimente perguntar isso, ou “toque Legião Urbana”." else now.reply
+            reply.text = if (empty) "Experimente isso, “por que o céu é azul?” ou “toque Legião Urbana”." else now.reply
             heard.visibility = if (heard.text.isNullOrEmpty()) View.GONE else View.VISIBLE
             reply.visibility = if (reply.text.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
@@ -299,13 +309,8 @@ class MainActivity : Activity() {
             addView(ring, ui.wide(0, 1f))
             addView(phase, ui.wide())
             addView(hint, ui.wide().apply { setMargins(0, ui.dp(4), 0, ui.dp(20)) })
-            addView(
-                ui.card(10).apply {
-                    addView(heard)
-                    addView(reply)
-                },
-                ui.wide(),
-            )
+            addView(card, ui.wide())
+            addView(answer, ui.wide(0, 1.8f))
         }
     }
 
@@ -512,7 +517,7 @@ class MainActivity : Activity() {
             ui.card(14).apply {
                 addView(ui.heading("Com a tela bloqueada", 18f))
                 addView(
-                    ui.toggle("Música, hora e data", "Responde direto", prefs.answerLocked) { prefs.answerLocked = it },
+                    ui.toggle("Música, pesquisa, hora e data", "Responde direto", prefs.answerLocked) { prefs.answerLocked = it },
                 )
                 addView(
                     ui.toggle("Marcar compromisso", "Confirma com você por voz", prefs.scheduleLocked) {
@@ -527,6 +532,7 @@ class MainActivity : Activity() {
             },
         )
         addView(agendaCard())
+        addView(researchCard())
         addView(
             ui.card().apply {
                 addView(
@@ -567,6 +573,57 @@ class MainActivity : Activity() {
                     .setNegativeButton("Cancelar", null)
                     .show()
             })
+        }
+    }
+
+    private fun researchCard(): View = ui.card(12).apply {
+        val vault = KeyVault(context)
+        addView(ui.heading("Pesquisa na internet", 18f))
+        if (vault.has()) {
+            addView(ui.text("Ligada, com o Gemini e a Pesquisa Google."))
+            addView(ui.text(NOTICE, 14f, color = Palette.SOFT))
+            addView(ui.button("Remover chave") {
+                vault.clear()
+                show(Screen.SETTINGS)
+            })
+            return@apply
+        }
+        addView(ui.text("Crie uma chave grátis no site do Google, copie e cole aqui."))
+        addView(ui.text(NOTICE, 14f, color = Palette.SOFT))
+        addView(ui.button("Criar chave no Google") {
+            open(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+        })
+        val field = field("Cole a chave aqui").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            typeface = ui.font(700)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled = false
+        }
+        addView(field, ui.wide())
+        lateinit var save: Button
+        save = ui.primary("Salvar chave") {
+            val key = field.text.toString().trim()
+            if (key.isEmpty()) toast("Cole a chave primeiro") else saveKey(vault, key, save)
+        }
+        addView(save)
+    }
+
+    /** Só guarda a chave depois que o Google a aceita. */
+    private fun saveKey(vault: KeyVault, key: String, button: Button) {
+        button.isEnabled = false
+        button.text = "Conferindo"
+        thread(name = "chave") {
+            val error = runCatching {
+                Research(key).check()
+                vault.save(key)
+            }.exceptionOrNull()
+            main.post {
+                if (isDestroyed) return@post
+                toast(if (error == null) "Pesquisa ligada" else (error as? Research.Failure)?.message ?: "Não consegui guardar a chave")
+                button.isEnabled = true
+                button.text = "Salvar chave"
+                if (error == null && screen == Screen.SETTINGS) show(Screen.SETTINGS)
+            }
         }
     }
 
@@ -618,16 +675,21 @@ class MainActivity : Activity() {
         show(Screen.SETTINGS)
     }
 
-    private fun nameField() = EditText(this).apply {
-        setText(prefs.name)
-        contentDescription = "Nome do assistente"
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-        filters = arrayOf(InputFilter.LengthFilter(14))
+    private fun field(label: String) = EditText(this).apply {
+        hint = label
+        setHintTextColor(Palette.SOFT)
+        isSingleLine = true
         textSize = 17f
         typeface = ui.font(700)
         setTextColor(Palette.TEXT)
         background = ui.shape(Palette.RAISED, 20)
         setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(12))
+    }
+
+    private fun nameField() = field("Nome do assistente").apply {
+        setText(prefs.name)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        filters = arrayOf(InputFilter.LengthFilter(14))
         addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(value: Editable) {
                 prefs.name = value.toString()
@@ -795,6 +857,8 @@ class MainActivity : Activity() {
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     private companion object {
+        const val NOTICE = "Só as perguntas de pesquisa vão para o Google, que pode guardá-las e usá-las para melhorar " +
+            "os produtos dele. Não pesquise dados pessoais. Agenda, histórico e música não são enviados."
         val REQUIRED = Agenda.PERMISSIONS + Manifest.permission.RECORD_AUDIO
     }
 }

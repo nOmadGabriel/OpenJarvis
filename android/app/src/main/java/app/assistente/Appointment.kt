@@ -246,12 +246,14 @@ object Say {
 
     fun at(time: LocalTime) = (if (time.hour in 0..1) "à " else "às ") + time(time)
 
+    fun month(date: LocalDate): String = date.month.getDisplayName(TextStyle.FULL, BRAZIL)
+
     fun day(date: LocalDate, today: LocalDate): String {
         val name = date.dayOfWeek.getDisplayName(TextStyle.FULL, BRAZIL).removeSuffix("-feira")
         val month = if (date.month == today.month && date.year == today.year) {
             ""
         } else {
-            " de " + date.month.getDisplayName(TextStyle.FULL, BRAZIL)
+            " de ${month(date)}"
         }
         val year = if (date.year > today.year && date >= today.plusMonths(11)) " de ${date.year}" else ""
         val near = when (date) {

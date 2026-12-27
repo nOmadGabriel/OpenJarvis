@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.3, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.4, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -11,14 +11,19 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
   anterior e "que música é essa?".
 - Marca compromissos no Google Agenda do celular ("marque dentista na quinta às 15h"), sempre com
   confirmação por voz, e diz o que há na agenda de um dia.
+- Pesquisa e explica assuntos com o Gemini e a Pesquisa Google: responde curto, oferece aprofundar e
+  mostra as fontes. Cada pessoa usa a própria chave.
 - Mostra a conversa em um anel luminoso, com cor à escolha de cada pessoa, e guarda o histórico.
 - Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
-Ainda não tem modelo de IA nem pesquisa na web, e não remarca nem apaga compromissos.
+Ainda não tem modelo de IA no aparelho, e não remarca nem apaga compromissos.
 
 ## Privacidade
 
-- O app não tem permissão de internet. O áudio da espera pela ativação não sai do aparelho.
+- O áudio da espera pela ativação não sai do aparelho.
+- O app usa a internet só para pesquisar. O texto da pergunta e a conversa sobre o assunto vão para o
+  Google, que no plano grátis pode usá-los para melhorar produtos. Agenda, histórico e música não vão.
+- A chave do Gemini é digitada no app e fica cifrada no celular. Nunca a coloque no repositório.
 - Depois da ativação, a transcrição usa o reconhecedor do Android. Se o português não estiver
   baixado, ele pode enviar a fala à internet. A tela mostra qual foi usado.
 - A agenda é lida e gravada pela permissão do Android, sem senha do Google. Com a tela bloqueada, ler

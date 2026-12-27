@@ -29,6 +29,7 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -80,7 +81,7 @@ class VoiceService : Service() {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {
                 val delay = SystemClock.elapsedRealtime() - wakeAt
-                Status.update { if (replyMs == 0L) copy(replyMs = delay) else this }
+                Status.update { if (replyMs == 0L && id != WAIT_ID) copy(replyMs = delay) else this }
             }
 
             override fun onDone(id: String?) = spoken(id)
@@ -140,7 +141,11 @@ class VoiceService : Service() {
     }
 
     private fun talk() {
-        if (talking) return
+        if (talking) {
+            // Um toque durante a resposta interrompe a fala ou a pesquisa.
+            if (Status.current.stage != Status.Stage.LISTENING) interrupt()
+            return
+        }
         talking = true
         turn++
         wakeAt = SystemClock.elapsedRealtime()
@@ -149,10 +154,18 @@ class VoiceService : Service() {
         prefs.wakeCount++
         audio.requestAudioFocus(focus)
         Status.update {
-            copy(stage = Status.Stage.LISTENING, heard = null, reply = null, heardMs = 0, replyMs = 0, error = null)
+            copy(stage = Status.Stage.LISTENING, heard = null, reply = null, answer = null, heardMs = 0, replyMs = 0, error = null)
         }
         if (locked()) LockActivity.show(this)
         hear(::answer)
+    }
+
+    private fun interrupt() {
+        turn++
+        speech++
+        afterSpeech = null
+        tts.stop()
+        finishTurn()
     }
 
     /** Toca o bipe e transcreve uma fala. */
@@ -201,8 +214,9 @@ class VoiceService : Service() {
                 withAgenda { Agenda.describe(agenda.day(command.date), command.date, LocalDateTime.now()) },
             )
             Command.NextAppointment -> say(withAgenda(::nextAppointment))
+            is Command.Search -> research(listOf(Research.Message(true, command.question)))
             is Command.Schedule -> Unit
-            is Command.Unknown -> say("Ainda não sei fazer isso. Ouvi: ${command.text}")
+            is Command.Unknown -> say("Ainda não sei fazer isso. Se for uma pesquisa, comece com: pesquise.")
         }
     }
 
@@ -224,6 +238,48 @@ class VoiceService : Service() {
         else -> runCatching(read).getOrElse {
             Log.e(TAG, "Falha ao ler a agenda", it)
             "Não consegui abrir a agenda."
+        }
+    }
+
+    /** Pesquisa, responde e continua ouvindo enquanto a pessoa quiser saber mais do assunto. */
+    private fun research(conversation: List<Research.Message>) {
+        val key = KeyVault(this).read()
+            ?: return say("Para pesquisar, abra o app e siga os passos em Ajustes, Pesquisa na internet.")
+        Status.update { copy(stage = Status.Stage.SEARCHING) }
+        if (ttsReady) tts.speak("Um instante.", TextToSpeech.QUEUE_FLUSH, null, WAIT_ID)
+        val current = turn
+        thread(name = "pesquisa") {
+            val result = runCatching { Research(key).ask(conversation, LocalDate.now()) }
+            main.post {
+                if (!started || turn != current) return@post
+                Status.update { copy(stage = Status.Stage.REPLYING) }
+                result.onSuccess { answer ->
+                    Status.update { copy(answer = answer) }
+                    say(Research.spoken(answer.text)) {
+                        hear { text, _ -> continueResearch(conversation + Research.Message(false, answer.text), text) }
+                    }
+                }.onFailure {
+                    Log.w(TAG, "Pesquisa falhou", it)
+                    Status.update { copy(answer = null) }
+                    say((it as? Research.Failure)?.message ?: "Não consegui pesquisar.")
+                }
+            }
+        }
+    }
+
+    private fun continueResearch(conversation: List<Research.Message>, text: String?) {
+        if (text == null || CommandParser.endsConversation(text)) return finishTurn()
+        when (CommandParser.parse(text)) {
+            is Command.Search, is Command.Unknown -> {
+                Status.update { copy(heard = text) }
+                // A tela pode ter sido bloqueada no meio da conversa.
+                if (locked() && !prefs.answerLocked) return say("Desbloqueie o celular para isso.")
+                research(conversation + Research.Message(true, text))
+            }
+            else -> {
+                Status.update { copy(answer = null) }
+                answer(text, 0)
+            }
         }
     }
 
@@ -285,6 +341,7 @@ class VoiceService : Service() {
         Command.Cancel -> "Cancelou"
         is Command.ReadDay, Command.NextAppointment -> "Consultou a agenda"
         is Command.Schedule -> "Marcou um compromisso"
+        is Command.Search -> "Pesquisou na internet"
         is Command.Unknown -> "Ainda não sabe fazer isso"
     }
 
@@ -326,7 +383,7 @@ class VoiceService : Service() {
         if (!ttsReady || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             return spoken(id)
         }
-        main.postDelayed({ spoken(id) }, SPEECH_TIMEOUT_MS)
+        main.postDelayed({ spoken(id) }, SPEECH_TIMEOUT_MS + text.length * 100L)
     }
 
     private fun spoken(id: String?) {
@@ -442,6 +499,7 @@ class VoiceService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val ACTION_TALK = "app.assistente.TALK"
         private const val SPEECH_TIMEOUT_MS = 20_000L
+        private const val WAIT_ID = "espera"
         private const val RETRY_MS = 3_000L
 
         fun start(context: Context) = launch(context, null)
