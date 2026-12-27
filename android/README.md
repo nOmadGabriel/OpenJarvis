@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.2, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.3, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -9,16 +9,20 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Transcreve a fala em português e responde em voz alta.
 - Entende comandos simples: hora, data, tocar uma busca no Spotify, pausar, continuar, próxima,
   anterior e "que música é essa?".
+- Marca compromissos no Google Agenda do celular ("marque dentista na quinta às 15h"), sempre com
+  confirmação por voz, e diz o que há na agenda de um dia.
 - Mostra a conversa em um anel luminoso, com cor à escolha de cada pessoa, e guarda o histórico.
 - Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
-Ainda não tem modelo de IA, agenda nem pesquisa na web.
+Ainda não tem modelo de IA nem pesquisa na web, e não remarca nem apaga compromissos.
 
 ## Privacidade
 
 - O app não tem permissão de internet. O áudio da espera pela ativação não sai do aparelho.
 - Depois da ativação, a transcrição usa o reconhecedor do Android. Se o português não estiver
   baixado, ele pode enviar a fala à internet. A tela mostra qual foi usado.
+- A agenda é lida e gravada pela permissão do Android, sem senha do Google. Com a tela bloqueada, ler
+  em voz alta vem desligado.
 - Nenhum áudio é gravado. O histórico guarda só o texto dos últimos 200 pedidos, fica no celular e
   pode ser apagado ou desligado em Ajustes. O acesso a notificações serve só para controlar a música.
 

@@ -39,6 +39,7 @@ class VoiceService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
     private lateinit var music: MusicController
+    private lateinit var agenda: Agenda
     private lateinit var transcriber: Transcriber
     private lateinit var tts: TextToSpeech
     private lateinit var wakeLock: PowerManager.WakeLock
@@ -51,6 +52,7 @@ class VoiceService : Service() {
     private var talking = false
     private var afterSpeech: (() -> Unit)? = null
     private var turn = 0
+    private var speech = 0
     private var wakeAt = 0L
     private var detection: Detection? = null
 
@@ -60,6 +62,7 @@ class VoiceService : Service() {
         super.onCreate()
         prefs = Prefs(this)
         music = MusicController(this)
+        agenda = Agenda(this)
         transcriber = Transcriber(this)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "assistente:escuta")
@@ -77,7 +80,7 @@ class VoiceService : Service() {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {
                 val delay = SystemClock.elapsedRealtime() - wakeAt
-                Status.update { copy(replyMs = delay) }
+                Status.update { if (replyMs == 0L) copy(replyMs = delay) else this }
             }
 
             override fun onDone(id: String?) = spoken(id)
@@ -145,16 +148,22 @@ class VoiceService : Service() {
         detection = null
         prefs.wakeCount++
         audio.requestAudioFocus(focus)
-        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
         Status.update {
             copy(stage = Status.Stage.LISTENING, heard = null, reply = null, heardMs = 0, replyMs = 0, error = null)
         }
         if (locked()) LockActivity.show(this)
+        hear(::answer)
+    }
+
+    /** Toca o bipe e transcreve uma fala. */
+    private fun hear(done: (String?, Int) -> Unit) {
+        Status.update { copy(stage = Status.Stage.LISTENING) }
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
         // Espera o bipe terminar e o microfone ser liberado.
         val current = turn
         main.postDelayed({
             if (started && turn == current) {
-                transcriber.listen { text, error -> if (started && turn == current) answer(text, error) }
+                transcriber.listen { text, error -> if (started && turn == current) done(text, error) }
             }
         }, 250)
     }
@@ -171,12 +180,12 @@ class VoiceService : Service() {
         }
         if (text == null) return say("Não entendi.")
         val command = CommandParser.parse(text)
-        if (locked() && !prefs.answerLocked && command != Command.Cancel) {
-            return say("Desbloqueie o celular para eu responder.")
+        if (locked() && !allowedLocked(command)) {
+            remember(text, "Pediu para desbloquear")
+            return say("Desbloqueie o celular para isso.")
         }
-        if (prefs.keepHistory && command != Command.Cancel) {
-            History(this).add(History.Entry(System.currentTimeMillis(), text, summary(command)))
-        }
+        if (command is Command.Schedule) return schedule(command.draft, text)
+        if (command != Command.Cancel) remember(text, summary(command))
         when (command) {
             is Command.Play -> play(command.query)
             Command.Resume -> media { music.resume() }
@@ -188,11 +197,80 @@ class VoiceService : Service() {
             Command.Date -> say("Hoje é ${now("EEEE, d 'de' MMMM")}.")
             Command.Name -> say("Meu nome é ${prefs.name}.")
             Command.Cancel -> finishTurn()
+            is Command.ReadDay -> say(
+                withAgenda { Agenda.describe(agenda.day(command.date), command.date, LocalDateTime.now()) },
+            )
+            Command.NextAppointment -> say(withAgenda(::nextAppointment))
+            is Command.Schedule -> Unit
             is Command.Unknown -> say("Ainda não sei fazer isso. Ouvi: ${command.text}")
         }
     }
 
     private fun locked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun allowedLocked(command: Command) = when (command) {
+        Command.Cancel -> true
+        is Command.Schedule -> prefs.scheduleLocked
+        is Command.ReadDay, Command.NextAppointment -> prefs.readAgendaLocked
+        else -> prefs.answerLocked
+    }
+
+    private fun remember(asked: String, did: String) {
+        if (prefs.keepHistory) History(this).add(History.Entry(System.currentTimeMillis(), asked, did))
+    }
+
+    private fun withAgenda(read: () -> String): String = when {
+        !agenda.hasAccess() -> "Preciso da permissão da agenda. Abra o app e vá em Ajustes, Rever permissões."
+        else -> runCatching(read).getOrElse {
+            Log.e(TAG, "Falha ao ler a agenda", it)
+            "Não consegui abrir a agenda."
+        }
+    }
+
+    private fun nextAppointment(): String {
+        val now = LocalDateTime.now()
+        val next = agenda.between(now, now.plusDays(60)).filter { !it.allDay && it.start > now }.minByOrNull { it.start }
+            ?: return "Nada marcado nos próximos 60 dias."
+        return "${next.title}, ${Say.day(next.start.toLocalDate(), now.toLocalDate())}, ${Say.at(next.start.toLocalTime())}."
+    }
+
+    private fun schedule(draft: Draft, asked: String) {
+        if (!agenda.hasAccess() || agenda.target() == null) {
+            remember(asked, "Não marcou: sem acesso à agenda")
+            return say(withAgenda { "Não encontrei uma agenda para marcar. Confira sua conta no Google Agenda." })
+        }
+        val dialog = AppointmentDialog(draft) { start, end ->
+            // Avisar do conflito revela a agenda, então segue a mesma regra de lê-la em voz alta.
+            if (locked() && !prefs.readAgendaLocked) {
+                null
+            } else {
+                runCatching { agenda.between(start, end).firstOrNull { !it.allDay }?.title }.getOrNull()
+            }
+        }
+        follow(dialog, dialog.open(LocalDateTime.now()), asked)
+    }
+
+    private fun follow(dialog: AppointmentDialog, step: AppointmentDialog.Turn, asked: String) {
+        when (step) {
+            is AppointmentDialog.Turn.Ask -> say(step.text) {
+                hear { text, _ ->
+                    Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                    follow(dialog, dialog.answer(text, LocalDateTime.now()), asked)
+                }
+            }
+            is AppointmentDialog.Turn.Stop -> {
+                remember(asked, "Não marcou")
+                say(step.text)
+            }
+            is AppointmentDialog.Turn.Save -> {
+                val saved = runCatching { agenda.add(step.title, step.start, step.end) }
+                    .onFailure { Log.e(TAG, "Falha ao marcar", it) }.getOrDefault(false)
+                val moment = step.start.format(DateTimeFormatter.ofPattern("d/M 'às' H:mm"))
+                remember(asked, if (saved) "Marcou: ${step.title}, $moment" else "Não conseguiu marcar")
+                say(if (saved) step.text else "Não consegui marcar. Confira no Google Agenda.")
+            }
+        }
+    }
 
     private fun summary(command: Command) = when (command) {
         is Command.Play -> "Pedido enviado ao Spotify"
@@ -205,6 +283,8 @@ class VoiceService : Service() {
         Command.Date -> "Disse a data"
         Command.Name -> "Disse o próprio nome"
         Command.Cancel -> "Cancelou"
+        is Command.ReadDay, Command.NextAppointment -> "Consultou a agenda"
+        is Command.Schedule -> "Marcou um compromisso"
         is Command.Unknown -> "Ainda não sabe fazer isso"
     }
 
@@ -242,7 +322,7 @@ class VoiceService : Service() {
     private fun say(text: String, then: () -> Unit = ::finishTurn) {
         Status.update { copy(reply = text) }
         afterSpeech = then
-        val id = turn.toString()
+        val id = (++speech).toString()
         if (!ttsReady || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             return spoken(id)
         }
@@ -251,7 +331,7 @@ class VoiceService : Service() {
 
     private fun spoken(id: String?) {
         main.post {
-            if (!started || id != turn.toString()) return@post
+            if (!started || id != speech.toString()) return@post
             val next = afterSpeech ?: return@post
             afterSpeech = null
             next()

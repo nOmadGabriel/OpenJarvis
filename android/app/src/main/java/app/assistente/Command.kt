@@ -1,6 +1,12 @@
 package app.assistente
 
+import java.time.LocalDate
+import java.time.LocalDateTime
+
 sealed interface Command {
+    data class Schedule(val draft: Draft) : Command
+    data class ReadDay(val date: LocalDate) : Command
+    data object NextAppointment : Command
     data class Play(val query: String) : Command
     data object Resume : Command
     data object Pause : Command
@@ -46,28 +52,39 @@ object CommandParser {
         "^(?:(?:a|as|o|um|uma|umas|alguma) )?(?:(?:musicas?|cancao|banda|som) (?:(?:d[aeo]s?|chamada) )?)?",
     )
 
-    fun parse(spoken: String): Command {
+    private const val DAY = "((?:(?:de|para|pra|na|no|em|desta|dessa|proxima|proximo) )*(?:hoje|amanha|depois de amanha" +
+        "|(?:segunda|terca|quarta|quinta|sexta)(?: feira)?(?: que vem)?|sabado|domingo|dia [a-z0-9 ]+))"
+    private val nextAppointment = Regex("(?:qual (?:e )?)?(?:o )?(?:meu )?proximo compromisso(?: .*)?")
+    private val readDay = Regex(
+        "(?:(?:o )?que (?:eu )?(?:tenho|tem)(?: (?:marcado|na agenda|na minha agenda|pra fazer|para fazer))*" +
+            "|(?:quais|qual) (?:sao |e )?(?:os |o )?(?:meus |meu )?compromissos?" +
+            "|(?:(?:le|leia|ler|mostra|mostre|como esta|como ta|qual e|abre) )?(?:a )?(?:minha )?agenda" +
+            "|(?:tenho|tem) (?:algo|alguma coisa|algum compromisso|compromisso)(?: marcado)?" +
+            "|meus compromissos)(?: $DAY)?(?: na (?:minha )?agenda)?",
+    )
+
+    fun parse(spoken: String, now: LocalDateTime = LocalDateTime.now()): Command {
         // `folded` tem os mesmos índices de `text`, então a busca mantém os acentos originais.
         val text = spoken.map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
             .trim().replace(Regex(" +"), " ")
-        val folded = fold(text)
+        val folded = AppointmentParser.fold(text)
         val start = prefix.find(folded)?.range?.last?.plus(1) ?: 0
         val end = suffix.find(folded)?.range?.first?.coerceAtLeast(start) ?: folded.length
         val body = folded.substring(start, end)
 
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
+        if (nextAppointment.matches(body)) return Command.NextAppointment
+        readDay.matchEntire(body)?.let { match ->
+            val day = match.groupValues[1]
+            if (day.isEmpty()) return Command.ReadDay(now.toLocalDate())
+            AppointmentParser.day(day, now)?.let { return Command.ReadDay(it) }
+        }
+        AppointmentParser.parse(spoken, now)?.let { return Command.Schedule(it) }
         play.matchEntire(body)?.groups?.get(1)?.let { group ->
             val skip = filler.find(group.value)?.value?.length ?: 0
             val from = if (skip < group.value.length) group.range.first + skip else group.range.first
             return Command.Play(text.substring(start + from, start + group.range.last + 1))
         }
         return Command.Unknown(spoken.trim())
-    }
-
-    private fun fold(text: String) = buildString(text.length) {
-        for (c in text) {
-            val base = java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD)[0]
-            append(base.lowercaseChar())
-        }
     }
 }

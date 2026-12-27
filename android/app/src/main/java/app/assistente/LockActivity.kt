@@ -69,8 +69,8 @@ class LockActivity : Activity() {
             val status = Status.current
             ring.talking = status.stage == Status.Stage.LISTENING || status.stage == Status.Stage.REPLYING
             message.text = when {
-                status.stage == Status.Stage.LISTENING -> "Ouvindo você"
                 status.reply != null -> status.reply
+                status.stage == Status.Stage.LISTENING -> "Ouvindo você"
                 else -> "Certo."
             }
         }

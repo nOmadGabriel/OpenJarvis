@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -16,6 +17,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.CalendarContract
 import android.provider.Settings
 import android.service.voice.VoiceInteractionService
 import android.text.Editable
@@ -38,8 +41,10 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.concurrent.thread
 
 /** Telas do app: primeiro uso, Início, Hoje, Histórico, Ajustes e, dentro dele, Testes. */
 class MainActivity : Activity() {
@@ -54,6 +59,7 @@ class MainActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var music: MusicController
     private lateinit var history: History
+    private lateinit var agenda: Agenda
     private lateinit var ui: Ui
     private lateinit var steps: List<Step>
     private var screen = Screen.HOME
@@ -73,6 +79,7 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         music = MusicController(this)
         history = History(this)
+        agenda = Agenda(this)
         steps = listOf(
             Step(
                 "Posso ouvir você?",
@@ -89,6 +96,11 @@ class MainActivity : Activity() {
                 "Sem o limite de bateria, o Android não desliga a escuta sozinho.",
                 "Tirar limite", R.drawable.ic_bolt, ::ignoresBatteryLimits, ::askBattery,
             ),
+            Step(
+                "Cuidar da sua agenda",
+                "Usa o Google Agenda deste celular para mostrar e marcar compromissos. Nada é marcado sem você confirmar.",
+                "Permitir agenda", R.drawable.ic_today, { agenda.hasAccess() },
+            ) { requestPermissions(Agenda.PERMISSIONS, 2) },
             Step(
                 "Controlar a música",
                 "Serve para saber o que está tocando. Suas notificações não são lidas. Se aparecer " +
@@ -115,6 +127,19 @@ class MainActivity : Activity() {
     override fun onPause() {
         main.removeCallbacks(tick)
         super.onPause()
+    }
+
+    /** Depois de duas recusas o Android para de perguntar; a saída é a página do app em Configurações. */
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        val blocked = permissions.indices.any {
+            results[it] != PackageManager.PERMISSION_GRANTED && permissions[it] in REQUIRED &&
+                !shouldShowRequestPermissionRationale(permissions[it])
+        }
+        if (blocked) {
+            toast("Toque em Permissões para liberar")
+            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
     }
 
     private fun show(next: Screen) {
@@ -304,6 +329,8 @@ class MainActivity : Activity() {
     private fun today(): View {
         val title = ui.text("", 20f, 800)
         val artist = ui.text("", color = Palette.SOFT)
+        val events = ui.column(14)
+        var loadedAt = 0L
         var playing = false
         val play = ui.iconButton(R.drawable.ic_play, "Tocar", 72, ui.accent, Palette.BACKGROUND) {
             if (playing) music.pause() else music.resume()
@@ -316,6 +343,10 @@ class MainActivity : Activity() {
             addView(ui.iconButton(R.drawable.ic_next, "Próxima", 56, Palette.RAISED, Palette.TEXT, music::next))
         }
         update = {
+            if (SystemClock.elapsedRealtime() - loadedAt > 10_000 || loadedAt == 0L) {
+                loadedAt = SystemClock.elapsedRealtime()
+                loadEvents(events)
+            }
             val track = music.track()
             playing = track?.playing == true
             title.text = track?.title ?: "Nada tocando"
@@ -334,12 +365,7 @@ class MainActivity : Activity() {
                     addView(ui.text(LockActivity.longDate(LocalDateTime.now()), color = Palette.SOFT))
                 },
             )
-            addView(
-                ui.card().apply {
-                    addView(ui.heading("Agenda", 20f))
-                    addView(ui.text("Seus compromissos vão aparecer aqui quando a agenda for ligada, na próxima etapa."))
-                },
-            )
+            addView(events)
             addView(
                 ui.card().apply {
                     addView(ui.heading("Música", 20f), ui.wide().apply { bottomMargin = ui.dp(6) })
@@ -349,6 +375,78 @@ class MainActivity : Activity() {
                 },
             )
         }
+    }
+
+    private fun loadEvents(into: LinearLayout) {
+        thread(name = "agenda") {
+            val today = runCatching { agenda.day(LocalDate.now()) }.getOrNull()
+            main.post { if (screen == Screen.TODAY && !isDestroyed) showEvents(into, today) }
+        }
+    }
+
+    private fun showEvents(into: LinearLayout, all: List<Agenda.Event>?) {
+        into.removeAllViews()
+        val now = LocalDateTime.now()
+        val events = all.orEmpty().filter { it.allDay || it.end > now }
+        val message = when {
+            !agenda.hasAccess() -> "Permita o acesso à agenda para ver seus compromissos."
+            all == null -> "Não consegui abrir a agenda."
+            events.isEmpty() -> "Nada mais marcado para hoje."
+            else -> null
+        }
+        if (message != null) {
+            into.addView(
+                ui.card(12).apply {
+                    addView(ui.heading("Agenda", 20f))
+                    addView(ui.text(message))
+                    if (!agenda.hasAccess()) {
+                        addView(ui.button("Permitir agenda") { requestPermissions(Agenda.PERMISSIONS, 2) })
+                    }
+                },
+            )
+            return
+        }
+        val next = events.firstOrNull { !it.allDay }
+        if (next != null) {
+            val time = next.start.toLocalTime()
+            val lead = if (next.start <= now) "Agora, até ${Say.time(next.end.toLocalTime())}" else "Próximo, ${Say.at(time)}"
+            into.addView(
+                ui.column(4).apply {
+                    background = ui.pressable(ui.accent, 32)
+                    setPadding(ui.dp(24), ui.dp(20), ui.dp(24), ui.dp(20))
+                    addView(ui.text(lead, 16f, 700, Palette.BACKGROUND))
+                    addView(ui.text(next.title, 28f, 800, Palette.BACKGROUND).apply { maxLines = 3 })
+                    setOnClickListener { openEvent(next) }
+                },
+            )
+        }
+        val others = events - setOfNotNull(next)
+        if (others.isEmpty()) return
+        into.addView(
+            ui.card(4).apply {
+                others.forEach { event ->
+                    addView(
+                        ui.row(14).apply {
+                            minimumHeight = ui.dp(48)
+                            val time = if (event.allDay) "Dia todo" else event.start.format(DateTimeFormatter.ofPattern("H:mm"))
+                            addView(ui.text(time, 17f, 800, ui.accent).apply { minWidth = ui.dp(54) })
+                            addView(ui.text(event.title, 17f, 600), LinearLayout.LayoutParams(0, -2, 1f))
+                            setOnClickListener { openEvent(event) }
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    /** Abre no app de agenda, onde dá para mudar ou apagar. */
+    private fun openEvent(event: Agenda.Event) {
+        val zone = if (event.allDay) ZoneOffset.UTC else ZoneId.systemDefault()
+        open(
+            Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, event.id))
+                .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, event.start.atZone(zone).toInstant().toEpochMilli())
+                .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, event.end.atZone(zone).toInstant().toEpochMilli()),
+        )
     }
 
     // Histórico
@@ -412,12 +510,25 @@ class MainActivity : Activity() {
         )
         addView(
             ui.card(14).apply {
-                addView(ui.heading("Privacidade", 18f))
+                addView(ui.heading("Com a tela bloqueada", 18f))
                 addView(
-                    ui.toggle("Responder com a tela bloqueada", "Música, hora e data", prefs.answerLocked) {
-                        prefs.answerLocked = it
+                    ui.toggle("Música, hora e data", "Responde direto", prefs.answerLocked) { prefs.answerLocked = it },
+                )
+                addView(
+                    ui.toggle("Marcar compromisso", "Confirma com você por voz", prefs.scheduleLocked) {
+                        prefs.scheduleLocked = it
                     },
                 )
+                addView(
+                    ui.toggle("Ler a agenda em voz alta", "Quem estiver perto pode ouvir", prefs.readAgendaLocked) {
+                        prefs.readAgendaLocked = it
+                    },
+                )
+            },
+        )
+        addView(agendaCard())
+        addView(
+            ui.card().apply {
                 addView(
                     ui.toggle("Guardar histórico", "Só o texto dos pedidos, neste celular", prefs.keepHistory) {
                         prefs.keepHistory = it
@@ -431,6 +542,32 @@ class MainActivity : Activity() {
             show(Screen.SETUP)
         })
         addView(ui.button("Testes e medições") { show(Screen.TESTS) })
+    }
+
+    private fun agendaCard(): View = ui.card(12).apply {
+        addView(ui.heading("Agenda", 18f))
+        val target = runCatching { agenda.target() }.getOrNull()
+        val text = when {
+            !agenda.hasAccess() -> "Falta permitir o acesso à agenda."
+            target == null -> "Nenhuma agenda encontrada. Confira sua conta no Google Agenda."
+            else -> "Marca em ${target.name}, com 1 hora de duração e aviso 1 hora antes."
+        }
+        addView(ui.text(text))
+        val all = if (target == null) emptyList() else agenda.targets()
+        if (all.size > 1) {
+            addView(ui.button("Trocar agenda") {
+                val names = all.map { if (it.name == it.account) it.name else "${it.name} (${it.account})" }
+                AlertDialog.Builder(context)
+                    .setTitle("Marcar em")
+                    .setSingleChoiceItems(names.toTypedArray(), all.indexOf(target)) { dialog, choice ->
+                        prefs.calendarId = all[choice].id
+                        dialog.dismiss()
+                        show(Screen.SETTINGS)
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            })
+        }
     }
 
     private fun colorCard(): View = ui.card(14).apply {
@@ -656,4 +793,8 @@ class MainActivity : Activity() {
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    private companion object {
+        val REQUIRED = Agenda.PERMISSIONS + Manifest.permission.RECORD_AUDIO
+    }
 }

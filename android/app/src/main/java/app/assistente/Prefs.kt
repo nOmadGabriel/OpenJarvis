@@ -32,6 +32,21 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("answerLocked", true)
         set(value) = prefs.edit().putBoolean("answerLocked", value).apply()
 
+    /** Marca compromissos com a tela bloqueada, sempre com confirmação por voz. */
+    var scheduleLocked: Boolean
+        get() = prefs.getBoolean("scheduleLocked", true)
+        set(value) = prefs.edit().putBoolean("scheduleLocked", value).apply()
+
+    /** Lê a agenda em voz alta com a tela bloqueada. */
+    var readAgendaLocked: Boolean
+        get() = prefs.getBoolean("readAgendaLocked", false)
+        set(value) = prefs.edit().putBoolean("readAgendaLocked", value).apply()
+
+    /** Agenda onde marcar; -1 usa a principal. */
+    var calendarId: Long
+        get() = prefs.getLong("calendarId", -1)
+        set(value) = prefs.edit().putLong("calendarId", value).apply()
+
     /** Confiança mínima, em porcentagem, para aceitar a palavra de ativação. */
     var threshold: Int
         get() = prefs.getInt("threshold", 50)

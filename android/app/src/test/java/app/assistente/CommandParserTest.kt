@@ -43,7 +43,7 @@ class CommandParserTest {
 
     @Test
     fun `o que nao conhece vira desconhecido`() {
-        check(Command.Unknown("Marque dentista na quinta às 15h"), "Marque dentista na quinta às 15h")
+        check(Command.Unknown("Desmarque o dentista"), "Desmarque o dentista")
         check(Command.Unknown("volta às aulas"), "volta às aulas")
         check(Command.Unknown(""), "", "  ")
     }
