@@ -254,6 +254,12 @@ object Say {
         return (if (near) "" else if (date.dayOfWeek >= DayOfWeek.SATURDAY) "no " else "na ") + day(date, today)
     }
 
+    /** As três linhas que a coruja escreve no quadro. */
+    fun board(title: String, start: LocalDateTime): List<String> {
+        val day = start.dayOfWeek.getDisplayName(TextStyle.FULL, BRAZIL).removeSuffix("-feira")
+        return listOf(title, "$day, ${start.dayOfMonth}/${start.monthValue}, ${time(start.toLocalTime())}", "aviso 1 hora antes")
+    }
+
     fun day(date: LocalDate, today: LocalDate): String {
         val name = date.dayOfWeek.getDisplayName(TextStyle.FULL, BRAZIL).removeSuffix("-feira")
         val month = if (date.month == today.month && date.year == today.year) {

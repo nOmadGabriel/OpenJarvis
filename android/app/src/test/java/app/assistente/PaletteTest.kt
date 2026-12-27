@@ -9,7 +9,7 @@ class PaletteTest {
 
     @Test
     fun `cores da lista ficam iguais e as escuras sao clareadas`() {
-        Palette.COLORS.forEach { (name, color) -> assertEquals(name, color, Palette.readable(color)) }
+        Skin.entries.flatMap(Palette::colors).forEach { (name, color) -> assertEquals(name, color, Palette.readable(color)) }
         listOf(0xFF000000, 0xFF0000FF, 0xFF7A0000).forEach { assertTrue(light(Palette.readable(it.toInt())) >= 150) }
     }
 }

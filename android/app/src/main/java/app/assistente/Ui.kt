@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
@@ -17,18 +19,28 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 
-/** Peças visuais compartilhadas: letra Nunito, cartões e botões arredondados na cor escolhida. */
-class Ui(val context: Context, color: Int) {
+/** Peças visuais compartilhadas: letras, cartões e botões arredondados do tema, na cor escolhida. */
+class Ui(val context: Context, val skin: Skin, color: Int) {
+    constructor(context: Context, prefs: Prefs) : this(context, prefs.skin, prefs.color)
+
     val accent = Palette.readable(color)
+
+    /** Destaque legível sobre o papel. */
+    val inkAccent = skin.inkAccent ?: accent
     private val density = context.resources.displayMetrics.density
     private val fonts = HashMap<Int, Typeface>()
 
     fun dp(value: Int) = (value * density + 0.5f).toInt()
 
     fun font(weight: Int): Typeface = fonts.getOrPut(weight) {
-        Typeface.Builder(context.assets, "nunito.ttf")
+        Typeface.Builder(context.assets, skin.font)
             .setFontVariationSettings("'wght' $weight").setWeight(weight).build() ?: Typeface.DEFAULT
     }
+
+    fun titleFont(weight: Int = 800): Typeface =
+        if (skin.titleFont == null) font(weight) else title
+
+    private val title by lazy { Typeface.createFromAsset(context.assets, skin.titleFont) }
 
     fun shape(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
@@ -52,27 +64,45 @@ class Ui(val context: Context, color: Int) {
     }
 
     fun card(gap: Int = 8) = column(gap).apply {
-        background = shape(Palette.CARD, 28)
+        background = shape(skin.card, 28)
         setPadding(dp(20), dp(18), dp(20), dp(18))
     }
 
-    fun text(value: String, size: Float = 16f, weight: Int = 400, color: Int = Palette.TEXT) =
+    /** Cartão para o que se lê: conversa, agenda e histórico. */
+    fun paper(gap: Int = 8) = card(gap).apply {
+        background = paperShape()
+        if (skin == Skin.OWL) setPadding(dp(24), dp(20), dp(24), dp(20))
+    }
+
+    /** No tema da coruja, pergaminho com um fio por dentro da borda. */
+    fun paperShape(): Drawable {
+        val sheet = shape(skin.paper, 28)
+        if (skin != Skin.OWL) return sheet
+        val edge = shape(Color.TRANSPARENT, 20).apply { setStroke(dp(1), 0xFF8C9A6C.toInt()) }
+        return LayerDrawable(arrayOf(sheet, edge)).apply { setLayerInset(1, dp(8), dp(8), dp(8), dp(8)) }
+    }
+
+    fun text(value: String, size: Float = 16f, weight: Int = 400, color: Int = skin.text) =
         TextView(context).apply {
             text = value
             textSize = size
             typeface = font(weight)
+            fontFeatureSettings = "lnum"
             setTextColor(color)
             includeFontPadding = false
             setLineSpacing(dp(3).toFloat(), 1f)
         }
 
-    fun centered(value: String, size: Float = 16f, weight: Int = 400, color: Int = Palette.TEXT) =
+    fun centered(value: String, size: Float = 16f, weight: Int = 400, color: Int = skin.text) =
         text(value, size, weight, color).apply { gravity = Gravity.CENTER }
 
-    fun heading(value: String, size: Float = 28f) = text(value, size, 800).apply { isAccessibilityHeading = true }
+    fun heading(value: String, size: Float = 28f, color: Int = skin.text) = text(value, if (skin.titleFont == null) size else size * 1.15f, 800, color).apply {
+        typeface = titleFont()
+        isAccessibilityHeading = true
+    }
 
     fun button(
-        label: String, fill: Int = Palette.RAISED, ink: Int = Palette.TEXT, height: Int = 52, action: () -> Unit,
+        label: String, fill: Int = skin.raised, ink: Int = skin.text, height: Int = 52, action: () -> Unit,
     ) = Button(context).apply {
         text = label
         textSize = 16f
@@ -88,7 +118,7 @@ class Ui(val context: Context, color: Int) {
     }
 
     fun primary(label: String, action: () -> Unit) =
-        button(label, accent, Palette.BACKGROUND, 60, action).apply { typeface = font(800) }
+        button(label, accent, skin.background, 60, action).apply { typeface = font(800) }
 
     fun iconButton(icon: Int, label: String, size: Int, fill: Int, ink: Int, action: () -> Unit) =
         ImageButton(context).apply {
@@ -110,8 +140,8 @@ class Ui(val context: Context, color: Int) {
             isChecked = checked
             contentDescription = title
             val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-            trackTintList = ColorStateList(states, intArrayOf(accent, Palette.SOFT))
-            thumbTintList = ColorStateList(states, intArrayOf(accent, Palette.TEXT))
+            trackTintList = ColorStateList(states, intArrayOf(accent, skin.soft))
+            thumbTintList = ColorStateList(states, intArrayOf(accent, skin.text))
             minimumHeight = dp(48)
             setOnCheckedChangeListener { _, value -> change(value) }
         }
@@ -119,7 +149,7 @@ class Ui(val context: Context, color: Int) {
             addView(
                 column().apply {
                     addView(text(title, 16f, 700))
-                    addView(text(note, 14f, color = Palette.SOFT))
+                    addView(text(note, 14f, color = skin.soft))
                 },
                 LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
             )

@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.4, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.5, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -14,7 +14,9 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
   inclui os que já passaram.
 - Pesquisa e explica assuntos com o Gemini e a Pesquisa Google: responde curto, oferece aprofundar e
   mostra as fontes. Cada pessoa usa a própria chave.
-- Mostra a conversa em um anel luminoso, com cor à escolha de cada pessoa, e guarda o histórico.
+- Tem dois visuais, em Ajustes > Aparência: o anel luminoso (Futurista) e a Coruja no galho, que cochila,
+  ouve, folheia livros, escreve no quadro e prepara a resposta no caldeirão. A cor é de cada pessoa.
+- Guarda o histórico da conversa.
 - Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
 Ainda não tem modelo de IA no aparelho, e não remarca nem apaga compromissos.
@@ -50,7 +52,8 @@ O controle usa os comandos de mídia do Android. A API do Spotify não é usada 
 
 ## Licenças
 
-A letra é a [Nunito](https://github.com/googlefonts/nunito), sob a licença OFL 1.1 incluída no app.
+As letras são a [Nunito](https://github.com/googlefonts/nunito), a Alegreya e a Macondo, sob a licença
+OFL 1.1. Os textos das licenças vão dentro do app.
 
 Os modelos do [openWakeWord](https://github.com/dscripka/openWakeWord) são CC BY-NC-SA 4.0: só uso
 não comercial. Por isso não ficam no repositório, e o APK gerado não pode ser vendido. Os áudios de

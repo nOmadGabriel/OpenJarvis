@@ -4,11 +4,13 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.LinearLayout
 import java.time.LocalDateTime
@@ -19,12 +21,13 @@ import java.util.Locale
 class LockActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var update: () -> Unit
+    private lateinit var stage: StageView
     private var idleTicks = 0
 
     private val tick = object : Runnable {
         override fun run() {
             update()
-            idleTicks = if (Status.current.talking) 0 else idleTicks + 1
+            idleTicks = if (Status.current.talking || stage.busy) 0 else idleTicks + 1
             // Uma resposta de pesquisa fica mais tempo, para dar para ler.
             if (idleTicks > if (Status.current.answer == null) IDLE_TICKS else READING_TICKS) finish() else main.postDelayed(this, TICK_MS)
         }
@@ -33,16 +36,18 @@ class LockActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = Prefs(this)
-        val ui = Ui(this, prefs.color)
-        val clock = ui.centered("", 84f, 700)
+        val ui = Ui(this, prefs)
+        val owl = ui.skin == Skin.OWL
+        val clock = ui.centered("", 84f, 700).apply { typeface = ui.titleFont(700) }
         val date = ui.centered("", 18f)
-        val ring = RingView(this, ui.accent, R.drawable.ic_mic)
-        val message = ui.centered("", 22f, 800)
+        val ring = StageView.create(ui)
+        stage = ring
+        val message = ui.centered("", 22f, 800, ui.skin.ink)
         val answer = AnswerView(ui) { link ->
             unlock { startActivity(Intent(Intent.ACTION_VIEW, link)) }
         }
-        val card = ui.card(4).apply {
-            addView(ui.centered(prefs.name, 16f, 700, ui.accent))
+        val card = ui.paper(4).apply {
+            addView(ui.centered(prefs.name, 16f, 700, ui.inkAccent))
             addView(message)
         }
         ring.contentDescription = "Parar de falar"
@@ -52,9 +57,9 @@ class LockActivity : Activity() {
             addView(date)
             addView(ring, ui.wide(0, 1f))
             addView(card, ui.wide())
-            addView(answer, ui.wide(0, 1.8f))
+            addView(answer, ui.wide(0, if (owl) 1.2f else 1.8f))
             addView(
-                ui.button("Desbloquear", Palette.BACKGROUND) { unlock {} },
+                ui.button("Desbloquear", ui.skin.background) { unlock {} },
                 LinearLayout.LayoutParams(ui.wide()).apply { topMargin = ui.dp(12) },
             )
         }
@@ -63,15 +68,28 @@ class LockActivity : Activity() {
             view.setPadding(ui.dp(24), bars.top + ui.dp(40), ui.dp(24), bars.bottom + ui.dp(12))
             WindowInsets.CONSUMED
         }
+        // O galho começa na borda da tela, fora da margem.
+        content.clipChildren = !owl
+        content.clipToPadding = !owl
+        content.background = if (owl) OwlBackdrop(ui) else ColorDrawable(ui.skin.background)
         setContentView(content)
+        ring.onReveal = {
+            message.alpha = ring.reveal
+            answer.reveal(ring.reveal)
+        }
+        if (ring is OwlView) {
+            val smoke = SmokeView(ring) { if (answer.visibility == View.VISIBLE) answer else card }
+            addContentView(smoke, ViewGroup.LayoutParams(-1, -1))
+        }
         update = {
             val now = LocalDateTime.now()
             clock.text = now.format(DateTimeFormatter.ofPattern("H:mm"))
             date.text = longDate(now)
             val status = Status.current
-            ring.talking = status.talking
-            content.keepScreenOn = status.talking
+            ring.show(status)
+            content.keepScreenOn = status.talking || ring.busy
             answer.show(status.answer)
+            ring.onReveal()
             card.visibility = if (status.answer == null) View.VISIBLE else View.GONE
             clock.textSize = if (status.answer == null) 84f else 48f
             message.text = when {

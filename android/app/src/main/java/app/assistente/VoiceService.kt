@@ -170,6 +170,7 @@ class VoiceService : Service() {
 
     /** Toca o bipe e transcreve uma fala. */
     private fun hear(done: (String?, Int) -> Unit) {
+        Status.voice = 0f
         Status.update { copy(stage = Status.Stage.LISTENING) }
         tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
         // Espera o bipe terminar e o microfone ser liberado.
@@ -191,11 +192,11 @@ class VoiceService : Service() {
                 error = if (error == 0) null else "Transcrição falhou (código $error)",
             )
         }
-        if (text == null) return say("Não entendi.")
+        if (text == null) return say("Não entendi.", Status.Scene.TALK)
         val command = CommandParser.parse(text)
         if (locked() && !allowedLocked(command)) {
             remember(text, "Pediu para desbloquear")
-            return say("Desbloqueie o celular para isso.")
+            return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
         }
         if (command is Command.Schedule) return schedule(command.draft, text)
         if (command != Command.Cancel) remember(text, summary(command))
@@ -220,7 +221,7 @@ class VoiceService : Service() {
             Command.NextAppointment -> say(withAgenda(::nextAppointment))
             is Command.Search -> research(listOf(Research.Message(true, command.question)))
             is Command.Schedule -> Unit
-            is Command.Unknown -> say("Ainda não sei fazer isso. Se for uma pesquisa, comece com: pesquise.")
+            is Command.Unknown -> say("Ainda não sei fazer isso. Se for uma pesquisa, comece com: pesquise.", Status.Scene.TALK)
         }
     }
 
@@ -248,7 +249,7 @@ class VoiceService : Service() {
     /** Pesquisa, responde e continua ouvindo enquanto a pessoa quiser saber mais do assunto. */
     private fun research(conversation: List<Research.Message>) {
         val key = KeyVault(this).read()
-            ?: return say("Para pesquisar, abra o app e siga os passos em Ajustes, Pesquisa na internet.")
+            ?: return say("Para pesquisar, abra o app e siga os passos em Ajustes, Pesquisa na internet.", Status.Scene.TALK)
         Status.update { copy(stage = Status.Stage.SEARCHING) }
         if (ttsReady) tts.speak("Um instante.", TextToSpeech.QUEUE_FLUSH, null, WAIT_ID)
         val current = turn
@@ -265,7 +266,7 @@ class VoiceService : Service() {
                 }.onFailure {
                     Log.w(TAG, "Pesquisa falhou", it)
                     Status.update { copy(answer = null) }
-                    say((it as? Research.Failure)?.message ?: "Não consegui pesquisar.")
+                    say((it as? Research.Failure)?.message ?: "Não consegui pesquisar.", Status.Scene.TALK)
                 }
             }
         }
@@ -277,7 +278,7 @@ class VoiceService : Service() {
             is Command.Search, is Command.Unknown -> {
                 Status.update { copy(heard = text) }
                 // A tela pode ter sido bloqueada no meio da conversa.
-                if (locked() && !prefs.answerLocked) return say("Desbloqueie o celular para isso.")
+                if (locked() && !prefs.answerLocked) return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
                 research(conversation + Research.Message(true, text))
             }
             else -> {
@@ -312,7 +313,7 @@ class VoiceService : Service() {
 
     private fun follow(dialog: AppointmentDialog, step: AppointmentDialog.Turn, asked: String) {
         when (step) {
-            is AppointmentDialog.Turn.Ask -> say(step.text) {
+            is AppointmentDialog.Turn.Ask -> say(step.text, Status.Scene.TALK) {
                 hear { text, _ ->
                     Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
                     follow(dialog, dialog.answer(text, LocalDateTime.now()), asked)
@@ -320,14 +321,16 @@ class VoiceService : Service() {
             }
             is AppointmentDialog.Turn.Stop -> {
                 remember(asked, "Não marcou")
-                say(step.text)
+                say(step.text, Status.Scene.TALK)
             }
             is AppointmentDialog.Turn.Save -> {
                 val saved = runCatching { agenda.add(step.title, step.start, step.end) }
                     .onFailure { Log.e(TAG, "Falha ao marcar", it) }.getOrDefault(false)
                 val moment = step.start.format(DateTimeFormatter.ofPattern("d/M 'às' H:mm"))
                 remember(asked, if (saved) "Marcou: ${step.title}, $moment" else "Não conseguiu marcar")
-                say(if (saved) step.text else "Não consegui marcar. Confira no Google Agenda.")
+                if (!saved) return say("Não consegui marcar. Confira no Google Agenda.", Status.Scene.TALK)
+                Status.update { copy(board = Say.board(step.title, step.start)) }
+                say(step.text, Status.Scene.BOARD)
             }
         }
     }
@@ -380,10 +383,18 @@ class VoiceService : Service() {
         }, 6_000)
     }
 
-    private fun say(text: String, then: () -> Unit = ::finishTurn) {
-        Status.update { copy(reply = text) }
-        afterSpeech = then
+    /** Fala e mostra [text]. Com a coruja na tela, a voz começa junto com a explosão do caldeirão. */
+    private fun say(text: String, scene: Status.Scene = Status.Scene.CAULDRON, then: () -> Unit = ::finishTurn) {
         val id = (++speech).toString()
+        Status.update { copy(reply = text, scene = scene, sceneId = speech) }
+        afterSpeech = then
+        val waits = scene == Status.Scene.CAULDRON && prefs.skin == Skin.OWL && OwlView.watched
+        if (!waits) return speak(text, id)
+        val boom = if (Status.current.answer != null) OwlStage.FULL_BOOM else OwlStage.SHORT_BOOM
+        main.postDelayed({ if (started && id == speech.toString() && afterSpeech != null) speak(text, id) }, (boom * 1000).toLong())
+    }
+
+    private fun speak(text: String, id: String) {
         if (!ttsReady || tts.speak(text.take(TextToSpeech.getMaxSpeechInputLength()), TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             return spoken(id)
         }

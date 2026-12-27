@@ -14,10 +14,16 @@ class Prefs(context: Context) {
         get() = prefs.getString("name", null) ?: "Jarvis"
         set(value) = prefs.edit().putString("name", value.trim().ifEmpty { "Jarvis" }).apply()
 
-    /** Cor escolhida para o anel, antes do ajuste de contraste. */
+    var skin: Skin
+        get() = prefs.getString("skin", null)?.let { name -> Skin.entries.find { it.name == name } } ?: Skin.FUTURIST
+        set(value) = prefs.edit().putString("skin", value.name).apply()
+
+    /** Cor escolhida para o anel deste tema, antes do ajuste de contraste. */
     var color: Int
-        get() = prefs.getInt("color", 0xFF4CC3FF.toInt())
-        set(value) = prefs.edit().putInt("color", value).apply()
+        get() = prefs.getInt(colorKey(), skin.defaultColor)
+        set(value) = prefs.edit().putInt(colorKey(), value).apply()
+
+    private fun colorKey() = if (skin == Skin.FUTURIST) "color" else "color_${skin.name}"
 
     var setupDone: Boolean
         get() = prefs.getBoolean("setupDone", false)

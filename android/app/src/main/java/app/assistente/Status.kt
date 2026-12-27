@@ -11,8 +11,15 @@ data class Status(
     val transcription: String? = null,
     val music: String? = null,
     val error: String? = null,
+    val scene: Scene = Scene.TALK,
+    /** Muda a cada fala, para a mesma cena poder recomeçar. */
+    val sceneId: Int = 0,
+    val board: List<String> = emptyList(),
 ) {
     enum class Stage { OFF, WAITING, LISTENING, SEARCHING, REPLYING }
+
+    /** O que mostrar enquanto responde: só falar, preparar a resposta no caldeirão ou anotar no quadro. */
+    enum class Scene { TALK, CAULDRON, BOARD }
 
     val running get() = stage != Stage.OFF
     val talking get() = running && stage != Stage.WAITING
@@ -21,6 +28,10 @@ data class Status(
         @Volatile
         var current = Status()
             private set
+
+        /** Volume da fala que está sendo ouvida, de 0 a 1. */
+        @Volatile
+        var voice = 0f
 
         @Synchronized
         fun update(change: Status.() -> Status) {

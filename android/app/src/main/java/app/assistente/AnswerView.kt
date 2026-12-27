@@ -17,10 +17,15 @@ class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollVi
     private var web: WebView? = null
 
     init {
-        background = ui.shape(Palette.CARD, 28)
+        background = ui.paperShape()
         clipToOutline = true
         isVerticalScrollBarEnabled = false
         visibility = View.GONE
+    }
+
+    /** Mostra o conteúdo aos poucos; o papel fica sempre visível. */
+    fun reveal(amount: Float) {
+        getChildAt(0)?.alpha = amount
     }
 
     fun show(answer: Research.Answer?) {
@@ -35,16 +40,16 @@ class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollVi
         addView(
             ui.column(12).apply {
                 setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(18))
-                addView(ui.text(answer.text, 17f))
+                addView(ui.text(answer.text, if (ui.skin == Skin.OWL) 19f else 17f, color = ui.skin.ink))
                 answer.suggestions?.let { addView(suggestions(it), ui.wide()) }
                 if (!answer.fromAi) return@apply
                 if (answer.sources.isEmpty()) {
-                    addView(ui.text("Sem fontes: a IA respondeu sem pesquisar.", 14f, color = Palette.SOFT))
+                    addView(ui.text("Sem fontes: a IA respondeu sem pesquisar.", 14f, color = ui.skin.inkSoft))
                 } else {
-                    addView(ui.heading("Fontes", 16f))
+                    addView(ui.heading("Fontes", 16f, ui.skin.ink))
                     answer.sources.forEach { source ->
                         addView(
-                            ui.text(source.title, 15f, 700, ui.accent).apply {
+                            ui.text(source.title, 15f, 700, ui.inkAccent).apply {
                                 minHeight = ui.dp(44)
                                 gravity = android.view.Gravity.CENTER_VERTICAL
                                 maxLines = 1

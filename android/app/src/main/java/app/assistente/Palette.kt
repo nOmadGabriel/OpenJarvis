@@ -1,13 +1,7 @@
 package app.assistente
 
 object Palette {
-    const val BACKGROUND = 0xFF13141B.toInt()
-    const val CARD = 0xFF20222D.toInt()
-    const val RAISED = 0xFF2F3240.toInt()
-    const val TEXT = 0xFFF3F1F6.toInt()
-    const val SOFT = 0xFFB9B6C6.toInt()
-
-    val COLORS = listOf(
+    private val COLORS = listOf(
         "Azul" to 0xFF4CC3FF.toInt(),
         "Violeta" to 0xFFB79BFF.toInt(),
         "Rosa" to 0xFFFF8FB8.toInt(),
@@ -15,6 +9,10 @@ object Palette {
         "Verde" to 0xFF5FE0A8.toInt(),
         "Branco" to 0xFFE8ECF5.toInt(),
     )
+
+    /** Cores oferecidas: no tema da coruja, o limão das poções entra no lugar do verde. */
+    fun colors(skin: Skin) =
+        if (skin == Skin.OWL) COLORS.map { if (it.first == "Verde") "Limão" to skin.defaultColor else it } else COLORS
 
     /** Clareia cores escuras até o anel e os textos ficarem legíveis sobre o fundo. */
     fun readable(color: Int): Int {

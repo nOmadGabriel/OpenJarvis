@@ -9,13 +9,12 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.SystemClock
-import android.view.View
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
 
 /** Anel luminoso: arcos que giram e, durante a conversa, ondas de voz no centro. */
-class RingView(context: Context, private val accent: Int, icon: Int) : View(context) {
+class RingView(context: Context, private val accent: Int, icon: Int) : StageView(context) {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -23,7 +22,12 @@ class RingView(context: Context, private val accent: Int, icon: Int) : View(cont
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
     private val icon: Drawable = context.getDrawable(icon)!!.mutate().apply { setTint(accent) }
 
-    var talking = false
+    override fun show(status: Status) {
+        alpha = if (status.running) 1f else 0.4f
+        talking = status.talking
+    }
+
+    private var talking = false
         set(value) {
             if (field != value) {
                 field = value
