@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.1, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.2, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -9,7 +9,8 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Transcreve a fala em português e responde em voz alta.
 - Entende comandos simples: hora, data, tocar uma busca no Spotify, pausar, continuar, próxima,
   anterior e "que música é essa?".
-- Mede bateria, ativações e tempo de resposta.
+- Mostra a conversa em um anel luminoso, com cor à escolha de cada pessoa, e guarda o histórico.
+- Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
 Ainda não tem modelo de IA, agenda nem pesquisa na web.
 
@@ -18,7 +19,8 @@ Ainda não tem modelo de IA, agenda nem pesquisa na web.
 - O app não tem permissão de internet. O áudio da espera pela ativação não sai do aparelho.
 - Depois da ativação, a transcrição usa o reconhecedor do Android. Se o português não estiver
   baixado, ele pode enviar a fala à internet. A tela mostra qual foi usado.
-- Nenhuma fala é gravada. O acesso a notificações serve só para controlar a música.
+- Nenhum áudio é gravado. O histórico guarda só o texto dos últimos 200 pedidos, fica no celular e
+  pode ser apagado ou desligado em Ajustes. O acesso a notificações serve só para controlar a música.
 
 ## Compilar
 
@@ -37,6 +39,8 @@ O controle usa os comandos de mídia do Android. A API do Spotify não é usada 
 [política deles](https://developer.spotify.com/policy) proíbe controle por voz.
 
 ## Licenças
+
+A letra é a [Nunito](https://github.com/googlefonts/nunito), sob a licença OFL 1.1 incluída no app.
 
 Os modelos do [openWakeWord](https://github.com/dscripka/openWakeWord) são CC BY-NC-SA 4.0: só uso
 não comercial. Por isso não ficam no repositório, e o APK gerado não pode ser vendido. Os áudios de

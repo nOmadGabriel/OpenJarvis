@@ -3,9 +3,13 @@ package app.assistente
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,32 +18,53 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.service.voice.VoiceInteractionService
+import android.text.Editable
+import android.text.InputFilter
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
-import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Tela única: preparo do aparelho, testes e medições. */
+/** Telas do app: primeiro uso, Início, Hoje, Histórico, Ajustes e, dentro dele, Testes. */
 class MainActivity : Activity() {
+    private enum class Screen { SETUP, HOME, TODAY, HISTORY, SETTINGS, TESTS }
+
+    private class Step(
+        val title: String, val text: String, val button: String, val icon: Int,
+        val done: () -> Boolean, val ask: () -> Unit,
+    )
+
     private val main = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
     private lateinit var music: MusicController
-    private lateinit var column: LinearLayout
-    private lateinit var status: TextView
-    private lateinit var measures: TextView
-    private lateinit var toggle: Button
-    private lateinit var steps: List<Pair<Button, () -> Boolean>>
+    private lateinit var history: History
+    private lateinit var ui: Ui
+    private lateinit var steps: List<Step>
+    private var screen = Screen.HOME
+    private var step = 0
+    private var update: () -> Unit = {}
+    private var backCallback: OnBackInvokedCallback? = null
 
-    private val refresh = object : Runnable {
+    private val tick = object : Runnable {
         override fun run() {
-            render()
-            main.postDelayed(this, 1_000)
+            update()
+            main.postDelayed(this, 250)
         }
     }
 
@@ -47,103 +72,544 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         music = MusicController(this)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-        }
-        val scroll = ScrollView(this).apply { addView(column) }
-        scroll.setOnApplyWindowInsetsListener { view, insets ->
-            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            WindowInsets.CONSUMED
-        }
-
-        status = text(18f)
-        toggle = button("Ligar") { toggleService() }
-
-        title("1. Preparar o celular")
+        history = History(this)
         steps = listOf(
-            button("Permitir microfone e avisos") { askPermissions() } to ::hasMicrophone,
-            button("Escolher como assistente padrão") {
-                open(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
-            } to ::isDefaultAssistant,
-            button("Tirar limite de bateria") { askBattery() } to ::ignoresBatteryLimits,
-            button("Permitir controle de música") {
-                open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            } to { music.hasAccess() },
+            Step(
+                "Posso ouvir você?",
+                "O microfone fica atento ao seu chamado. Essa escuta acontece só no celular.",
+                "Permitir microfone", R.drawable.ic_mic, ::hasMicrophone, ::askPermissions,
+            ),
+            Step(
+                "Funcionar com a tela bloqueada",
+                "Em “App assistente digital”, escolha Assistente.",
+                "Escolher assistente", R.drawable.ic_lock, ::isDefaultAssistant,
+            ) { open(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) },
+            Step(
+                "Ficar sempre pronto",
+                "Sem o limite de bateria, o Android não desliga a escuta sozinho.",
+                "Tirar limite", R.drawable.ic_bolt, ::ignoresBatteryLimits, ::askBattery,
+            ),
+            Step(
+                "Controlar a música",
+                "Serve para saber o que está tocando. Suas notificações não são lidas. Se aparecer " +
+                    "“Configuração restrita”, abra os três pontinhos na página do app, em Configurações.",
+                "Permitir controle", R.drawable.ic_music, { music.hasAccess() },
+            ) { open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
         )
-        button("Baixar português sem internet") {
-            val asked = hasMicrophone() && Transcriber.downloadPortuguese(this)
-            toast(if (asked) "Pedido enviado ao Android" else "Não disponível neste celular")
-        }
+        step = savedInstanceState?.getInt("step") ?: 0
+        val saved = savedInstanceState?.getString("screen")?.let(Screen::valueOf)
+        show(saved ?: if (prefs.setupDone) Screen.HOME else Screen.SETUP)
+    }
 
-        title("2. Seu assistente")
-        val name = EditText(this).apply {
-            hint = "Nome do assistente"
-            setSingleLine()
-            setText(prefs.name)
-        }
-        column.addView(name)
-        button("Salvar nome") {
-            prefs.name = name.text.toString()
-            toast("Nome salvo: ${prefs.name}")
-        }
-        val sensitivity = text(14f)
-        fun showSensitivity() {
-            sensitivity.text = "Exigência da ativação: ${prefs.threshold}%. " +
-                "Diminua se ele não ouvir você; aumente se ativar sozinho."
-        }
-        showSensitivity()
-        column.addView(SeekBar(this).apply {
-            max = 80
-            progress = prefs.threshold - 10
-            contentDescription = "Exigência da ativação"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                    prefs.threshold = value + 10
-                    showSensitivity()
-                }
-
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-
-                override fun onStopTrackingTouch(bar: SeekBar) {
-                    if (Status.current.running) toast("Vale a partir da próxima ativação")
-                }
-            })
-        })
-
-        title("3. Testar")
-        button("Falar agora") {
-            if (hasMicrophone()) VoiceService.talk(this) else askPermissions()
-        }
-        button("Spotify: tocar Legião Urbana") {
-            toast(
-                when (music.play("Legião Urbana")) {
-                    MusicController.PlayResult.SESSION -> "Busca enviada ao Spotify"
-                    MusicController.PlayResult.APP_OPENED -> "Spotify aberto com a busca"
-                    MusicController.PlayResult.NOT_INSTALLED -> "Spotify não encontrado"
-                },
-            )
-        }
-
-        title("4. Medições")
-        measures = text(14f)
-        button("Zerar medições") {
-            resetMeasures()
-            render()
-        }
-        setContentView(scroll)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("screen", screen.name)
+        outState.putInt("step", step)
     }
 
     override fun onResume() {
         super.onResume()
-        main.post(refresh)
+        main.post(tick)
     }
 
     override fun onPause() {
-        main.removeCallbacks(refresh)
+        main.removeCallbacks(tick)
         super.onPause()
+    }
+
+    private fun show(next: Screen) {
+        screen = next
+        update = {}
+        ui = Ui(this, prefs.color)
+        val body = when (next) {
+            Screen.SETUP -> setup()
+            Screen.HOME -> home()
+            Screen.TODAY -> today()
+            Screen.HISTORY -> history()
+            Screen.SETTINGS -> settings()
+            Screen.TESTS -> tests()
+        }
+        val root = ui.column().apply {
+            addView(body, ui.wide(0, 1f))
+            if (next != Screen.SETUP) addView(tabs())
+            setOnApplyWindowInsetsListener { view, insets ->
+                val area = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout(),
+                )
+                view.setPadding(area.left, area.top, area.right, area.bottom)
+                WindowInsets.CONSUMED
+            }
+        }
+        setContentView(root)
+        update()
+        handleBack()
+    }
+
+    /** Voltar leva à tela anterior do app em vez de fechá-lo. */
+    private fun handleBack() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        backCallback?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+        backCallback = null
+        val target = when (screen) {
+            Screen.HOME, Screen.SETUP -> return
+            Screen.TESTS -> Screen.SETTINGS
+            else -> Screen.HOME
+        }
+        backCallback = OnBackInvokedCallback { show(target) }.also {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
+        }
+    }
+
+    private fun tabs(): View = ui.row(4).apply {
+        background = ui.shape(Palette.CARD, 34)
+        setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+        layoutParams = ui.wide().apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12)) }
+        fun tab(target: Screen, label: String, icon: Int) {
+            val on = screen == target || (screen == Screen.TESTS && target == Screen.SETTINGS)
+            val ink = if (on) Palette.BACKGROUND else Palette.TEXT
+            val item = ui.column(2).apply {
+                gravity = Gravity.CENTER
+                background = ui.pressable(if (on) ui.accent else Palette.CARD, 28)
+                isSelected = on
+                addView(
+                    ImageView(context).apply {
+                        setImageResource(icon)
+                        imageTintList = ColorStateList.valueOf(ink)
+                    },
+                    LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)),
+                )
+                addView(ui.centered(label, 13f, 700, ink).apply { maxLines = 1 })
+                setOnClickListener { show(target) }
+            }
+            addView(item, LinearLayout.LayoutParams(0, ui.dp(56), 1f))
+        }
+        tab(Screen.HOME, "Início", R.drawable.ic_home)
+        tab(Screen.TODAY, "Hoje", R.drawable.ic_today)
+        tab(Screen.HISTORY, "Histórico", R.drawable.ic_history)
+        tab(Screen.SETTINGS, "Ajustes", R.drawable.ic_settings)
+    }
+
+    // Primeiro uso
+
+    private fun setup(): View {
+        val now = steps[step]
+        val go = ui.primary(now.button) { if (now.done()) nextStep() else now.ask() }
+        val skip = ui.button("Agora não", Palette.BACKGROUND, height = 48) { nextStep() }
+        update = {
+            val done = now.done()
+            go.text = if (done) "Continuar" else now.button
+            skip.visibility = if (done) View.INVISIBLE else View.VISIBLE
+        }
+        return ui.column().apply {
+            setPadding(ui.dp(24), ui.dp(24), ui.dp(24), ui.dp(16))
+            addView(
+                ui.row(8).apply {
+                    steps.indices.forEach { i ->
+                        val dot = View(context)
+                        dot.background = ui.shape(if (i <= step) ui.accent else Palette.RAISED, 4)
+                        addView(dot, LinearLayout.LayoutParams(0, ui.dp(8), 1f))
+                    }
+                },
+                ui.wide().apply { bottomMargin = ui.dp(14) },
+            )
+            addView(ui.text("Passo ${step + 1} de ${steps.size}", color = Palette.SOFT))
+            addView(RingView(context, ui.accent, now.icon), ui.wide(0, 1f))
+            addView(ui.heading(now.title, 30f))
+            addView(ui.text(now.text, 18f), ui.wide().apply { setMargins(0, ui.dp(12), 0, ui.dp(24)) })
+            addView(go, ui.wide())
+            addView(skip, ui.wide().apply { topMargin = ui.dp(4) })
+        }
+    }
+
+    private fun nextStep() {
+        if (step < steps.lastIndex) {
+            step++
+            show(Screen.SETUP)
+        } else {
+            step = 0
+            prefs.setupDone = true
+            show(Screen.HOME)
+        }
+    }
+
+    // Início
+
+    private fun home(): View {
+        val toggle = ui.button("Ligar", Palette.RAISED, height = 44) { toggleService() }
+        val ring = RingView(this, ui.accent, R.drawable.ic_mic).apply {
+            contentDescription = "Falar com ${prefs.name}"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { if (Status.current.running) VoiceService.talk(context) else toggleService() }
+        }
+        val phase = ui.centered("", 24f, 800)
+        val hint = ui.centered("", color = Palette.SOFT)
+        val heard = bubble(Palette.mix(ui.accent, Palette.CARD, 0.24f), Gravity.END)
+        val reply = bubble(Palette.RAISED, Gravity.START)
+        update = {
+            val now = Status.current
+            toggle.text = if (now.running) "Desligar" else "Ligar"
+            ring.alpha = if (now.running) 1f else 0.4f
+            ring.talking = now.stage == Status.Stage.LISTENING || now.stage == Status.Stage.REPLYING
+            phase.text = when (now.stage) {
+                Status.Stage.OFF -> "Descansando"
+                Status.Stage.WAITING -> "Pode falar"
+                Status.Stage.LISTENING -> "Ouvindo você"
+                Status.Stage.REPLYING -> "Respondendo"
+            }
+            hint.text = now.error ?: when (now.stage) {
+                Status.Stage.OFF -> "Toque em Ligar para ele ouvir"
+                Status.Stage.WAITING -> "Diga “Hey Jarvis” ou toque no anel"
+                else -> ""
+            }
+            val empty = now.heard == null && now.reply == null
+            heard.text = if (empty) "Que horas são?" else now.heard
+            reply.text = if (empty) "Experimente perguntar isso, ou “toque Legião Urbana”." else now.reply
+            heard.visibility = if (heard.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+            reply.visibility = if (reply.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+        }
+        return ui.column().apply {
+            setPadding(ui.dp(20), ui.dp(24), ui.dp(20), ui.dp(4))
+            addView(titleRow(prefs.name, toggle))
+            addView(ring, ui.wide(0, 1f))
+            addView(phase, ui.wide())
+            addView(hint, ui.wide().apply { setMargins(0, ui.dp(4), 0, ui.dp(20)) })
+            addView(
+                ui.card(10).apply {
+                    addView(heard)
+                    addView(reply)
+                },
+                ui.wide(),
+            )
+        }
+    }
+
+    private fun bubble(fill: Int, side: Int) = ui.text("").apply {
+        val big = ui.dp(22).toFloat()
+        val small = ui.dp(6).toFloat()
+        val (right, left) = if (side == Gravity.END) small to big else big to small
+        background = GradientDrawable().apply {
+            setColor(fill)
+            cornerRadii = floatArrayOf(big, big, big, big, right, right, left, left)
+        }
+        maxLines = 4
+        setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { gravity = side }
+    }
+
+    // Hoje
+
+    private fun today(): View {
+        val title = ui.text("", 20f, 800)
+        val artist = ui.text("", color = Palette.SOFT)
+        var playing = false
+        val play = ui.iconButton(R.drawable.ic_play, "Tocar", 72, ui.accent, Palette.BACKGROUND) {
+            if (playing) music.pause() else music.resume()
+        }
+        val controls = ui.row(20).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, ui.dp(10), 0, 0)
+            addView(ui.iconButton(R.drawable.ic_previous, "Anterior", 56, Palette.RAISED, Palette.TEXT, music::previous))
+            addView(play)
+            addView(ui.iconButton(R.drawable.ic_next, "Próxima", 56, Palette.RAISED, Palette.TEXT, music::next))
+        }
+        update = {
+            val track = music.track()
+            playing = track?.playing == true
+            title.text = track?.title ?: "Nada tocando"
+            artist.text = when {
+                track != null -> track.artist.orEmpty()
+                music.hasAccess() -> "Peça uma música ou toque em continuar"
+                else -> "Permita o controle de música em Ajustes para ver a faixa"
+            }
+            play.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+            play.contentDescription = if (playing) "Pausar" else "Tocar"
+        }
+        return page {
+            addView(
+                ui.column(4).apply {
+                    addView(ui.heading("Hoje"))
+                    addView(ui.text(LockActivity.longDate(LocalDateTime.now()), color = Palette.SOFT))
+                },
+            )
+            addView(
+                ui.card().apply {
+                    addView(ui.heading("Agenda", 20f))
+                    addView(ui.text("Seus compromissos vão aparecer aqui quando a agenda for ligada, na próxima etapa."))
+                },
+            )
+            addView(
+                ui.card().apply {
+                    addView(ui.heading("Música", 20f), ui.wide().apply { bottomMargin = ui.dp(6) })
+                    addView(title)
+                    addView(artist)
+                    addView(controls, ui.wide())
+                },
+            )
+        }
+    }
+
+    // Histórico
+
+    private fun history(): View {
+        val entries = history.all().asReversed()
+        return page {
+            val clear = ui.button("Apagar tudo", height = 44) {
+                AlertDialog.Builder(context)
+                    .setMessage("Apagar todo o histórico?")
+                    .setPositiveButton("Apagar") { _, _ ->
+                        history.clear()
+                        show(Screen.HISTORY)
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+            addView(titleRow("Histórico", clear.takeIf { entries.isNotEmpty() }))
+            addView(ui.text("Fica só neste celular, com os últimos ${History.LIMIT} pedidos.", color = Palette.SOFT))
+            if (entries.isEmpty()) {
+                val message = if (prefs.keepHistory) "Nenhuma conversa guardada." else "O histórico está desligado."
+                addView(
+                    ui.centered(message, 18f),
+                    ui.wide().apply { topMargin = ui.dp(60) },
+                )
+            }
+            entries.forEach { entry ->
+                addView(
+                    ui.card(4).apply {
+                        addView(
+                            ui.row(12).apply {
+                                gravity = Gravity.TOP
+                                addView(ui.text(entry.asked, 17f, 800), LinearLayout.LayoutParams(0, -2, 1f))
+                                addView(ui.text(moment(entry.at), color = Palette.SOFT))
+                            },
+                        )
+                        addView(ui.text(entry.did))
+                    },
+                )
+            }
+        }
+    }
+
+    private fun moment(at: Long): String {
+        val time = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+        val pattern = if (time.toLocalDate() == LocalDate.now()) "H:mm" else "d/M H:mm"
+        return time.format(DateTimeFormatter.ofPattern(pattern))
+    }
+
+    // Ajustes
+
+    private fun settings(): View = page {
+        addView(ui.heading("Ajustes"))
+        addView(colorCard())
+        addView(
+            ui.card().apply {
+                addView(ui.heading("Nome do assistente", 18f))
+                addView(nameField(), ui.wide())
+                addView(ui.text("Por enquanto, o chamado continua sendo “Hey Jarvis”.", 14f, color = Palette.SOFT))
+            },
+        )
+        addView(
+            ui.card(14).apply {
+                addView(ui.heading("Privacidade", 18f))
+                addView(
+                    ui.toggle("Responder com a tela bloqueada", "Música, hora e data", prefs.answerLocked) {
+                        prefs.answerLocked = it
+                    },
+                )
+                addView(
+                    ui.toggle("Guardar histórico", "Só o texto dos pedidos, neste celular", prefs.keepHistory) {
+                        prefs.keepHistory = it
+                    },
+                )
+            },
+        )
+        addView(sensitivityCard())
+        addView(ui.button("Rever permissões") {
+            step = 0
+            show(Screen.SETUP)
+        })
+        addView(ui.button("Testes e medições") { show(Screen.TESTS) })
+    }
+
+    private fun colorCard(): View = ui.card(14).apply {
+        addView(ui.heading("Cor do anel", 18f))
+        addView(
+            ui.row().apply {
+                Palette.COLORS.forEach { (name, color) ->
+                    val on = color == prefs.color
+                    val swatch = View(context).apply {
+                        contentDescription = if (on) "$name, escolhida" else name
+                        isFocusable = true
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(if (on) color else Color.TRANSPARENT)
+                            setStroke(ui.dp(7), color)
+                        }
+                        setOnClickListener { paint(color) }
+                    }
+                    val cell = ui.column().apply {
+                        gravity = Gravity.CENTER
+                        addView(swatch, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)))
+                    }
+                    addView(cell, LinearLayout.LayoutParams(0, ui.dp(48), 1f))
+                }
+            },
+        )
+        val hsv = FloatArray(3).also { Color.colorToHSV(prefs.color, it) }
+        addView(ui.text("Outra cor", weight = 700))
+        addView(
+            slider("Outra cor", 360, hsv[0].toInt(), {}) { paint(Color.HSVToColor(floatArrayOf(it.toFloat(), 0.65f, 1f))) }
+                .apply {
+                    progressDrawable = GradientDrawable(
+                        GradientDrawable.Orientation.LEFT_RIGHT,
+                        IntArray(13) { Color.HSVToColor(floatArrayOf(it * 30f, 0.65f, 1f)) },
+                    ).apply {
+                        cornerRadius = ui.dp(8).toFloat()
+                        setSize(-1, ui.dp(16))
+                    }
+                    maxHeight = ui.dp(16)
+                    minHeight = ui.dp(16)
+                },
+            ui.wide(ui.dp(48)),
+        )
+    }
+
+    private fun paint(color: Int) {
+        prefs.color = color
+        show(Screen.SETTINGS)
+    }
+
+    private fun nameField() = EditText(this).apply {
+        setText(prefs.name)
+        contentDescription = "Nome do assistente"
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        filters = arrayOf(InputFilter.LengthFilter(14))
+        textSize = 17f
+        typeface = ui.font(700)
+        setTextColor(Palette.TEXT)
+        background = ui.shape(Palette.RAISED, 20)
+        setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(12))
+        addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(value: Editable) {
+                prefs.name = value.toString()
+            }
+
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+        })
+    }
+
+    private fun sensitivityCard(): View = ui.card().apply {
+        val value = ui.text("")
+        fun label() {
+            value.text = "${prefs.threshold}%. Diminua se ele não ouvir você; aumente se ativar sozinho."
+        }
+        label()
+        addView(ui.heading("Exigência da ativação", 18f))
+        addView(value)
+        val change = { progress: Int ->
+            prefs.threshold = progress + 10
+            label()
+        }
+        addView(
+            slider("Exigência da ativação", 80, prefs.threshold - 10, change) {
+                if (Status.current.running) toast("Vale a partir da próxima ativação")
+            }.apply { progressTintList = ColorStateList.valueOf(ui.accent) },
+            ui.wide(ui.dp(48)),
+        )
+    }
+
+    private fun slider(label: String, limit: Int, start: Int, change: (Int) -> Unit, end: (Int) -> Unit) =
+        SeekBar(this).apply {
+            max = limit
+            progress = start
+            contentDescription = label
+            thumbTintList = ColorStateList.valueOf(Palette.TEXT)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                    if (fromUser) change(value)
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar) = Unit
+
+                override fun onStopTrackingTouch(bar: SeekBar) = end(bar.progress)
+            })
+        }
+
+    // Testes e medições
+
+    private fun tests(): View {
+        val measures = ui.text("")
+        update = { measures.text = measures() }
+        return page {
+            addView(ui.heading("Testes e medições"))
+            addView(ui.button("Falar agora") {
+                if (hasMicrophone()) VoiceService.talk(this@MainActivity) else askPermissions()
+            })
+            addView(ui.button("Spotify: tocar Legião Urbana") {
+                toast(
+                    when (music.play("Legião Urbana")) {
+                        MusicController.PlayResult.SESSION -> "Busca enviada ao Spotify"
+                        MusicController.PlayResult.APP_OPENED -> "Spotify aberto com a busca"
+                        MusicController.PlayResult.NOT_INSTALLED -> "Spotify não encontrado"
+                    },
+                )
+            })
+            addView(ui.button("Baixar português sem internet") {
+                val asked = hasMicrophone() && Transcriber.downloadPortuguese(this@MainActivity)
+                toast(if (asked) "Pedido enviado ao Android" else "Não disponível neste celular")
+            })
+            addView(
+                ui.card(12).apply {
+                    addView(ui.heading("Medições", 18f))
+                    addView(measures)
+                },
+            )
+            addView(ui.button("Zerar medições") {
+                resetMeasures()
+                update()
+            })
+        }
+    }
+
+    private fun measures(): String {
+        val now = Status.current
+        val hours = (System.currentTimeMillis() - prefs.batteryStartAt) / 3_600_000.0
+        val battery = if (prefs.batteryStart < 0) {
+            "sem medição"
+        } else {
+            val used = prefs.batteryStart - VoiceService.batteryPercent(this)
+            String.format(Locale.forLanguageTag("pt-BR"), "%d%% em %.1f h (sem carregar)", used, hours)
+        }
+        return listOfNotNull(
+            "Bateria do celular usada: $battery",
+            "Ativações: ${prefs.wakeCount}",
+            now.transcription?.let { "Transcrição: $it" },
+            now.heardMs.takeIf { it > 0 }?.let { "Da ativação até entender (inclui sua fala): $it ms" },
+            now.replyMs.takeIf { it > 0 }?.let { "Da ativação até começar a responder: $it ms" },
+            now.music?.let { "Música: $it" },
+            now.error?.let { "Atenção: $it" },
+        ).joinToString("\n")
+    }
+
+    // Apoio
+
+    private fun page(fill: LinearLayout.() -> Unit): View = ScrollView(this).apply {
+        isVerticalScrollBarEnabled = false
+        addView(
+            ui.column(14).apply {
+                setPadding(ui.dp(20), ui.dp(24), ui.dp(20), ui.dp(12))
+                fill()
+            },
+        )
+    }
+
+    private fun titleRow(title: String, action: TextView?) = ui.row(12).apply {
+        minimumHeight = ui.dp(44)
+        addView(ui.heading(title), LinearLayout.LayoutParams(0, -2, 1f))
+        action?.let(::addView)
     }
 
     private fun toggleService() {
@@ -163,37 +629,6 @@ class MainActivity : Activity() {
         prefs.batteryStart = VoiceService.batteryPercent(this)
         prefs.batteryStartAt = System.currentTimeMillis()
         prefs.wakeCount = 0
-    }
-
-    @SuppressLint("SetTextI18n")
-    private fun render() {
-        val now = Status.current
-        status.text = listOfNotNull(
-            now.phase,
-            now.heard?.let { "Você: $it" },
-            now.reply?.let { "${prefs.name}: $it" },
-            now.error?.let { "Atenção: $it" },
-        ).joinToString("\n")
-        toggle.text = if (now.running) "Desligar" else "Ligar"
-        for ((button, done) in steps) {
-            val label = button.tag as String
-            button.text = if (done()) "✓ $label" else label
-        }
-        val hours = (System.currentTimeMillis() - prefs.batteryStartAt) / 3_600_000.0
-        val battery = if (prefs.batteryStart < 0) {
-            "sem medição"
-        } else {
-            val used = prefs.batteryStart - VoiceService.batteryPercent(this)
-            String.format(Locale.forLanguageTag("pt-BR"), "%d%% em %.1f h (sem carregar)", used, hours)
-        }
-        measures.text = listOfNotNull(
-            "Bateria do celular usada: $battery",
-            "Ativações: ${prefs.wakeCount}",
-            now.transcription?.let { "Transcrição: $it" },
-            now.heardMs.takeIf { it > 0 }?.let { "Da ativação até entender (inclui sua fala): $it ms" },
-            now.replyMs.takeIf { it > 0 }?.let { "Da ativação até começar a responder: $it ms" },
-            now.music?.let { "Música: $it" },
-        ).joinToString("\n")
     }
 
     private fun hasMicrophone() =
@@ -221,23 +656,4 @@ class MainActivity : Activity() {
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-
-    private fun title(value: String) = text(20f).apply {
-        text = value
-        setPadding(0, column.paddingTop, 0, 0)
-        isAccessibilityHeading = true
-    }
-
-    private fun text(size: Float) = TextView(this).apply {
-        textSize = size
-        column.addView(this)
-    }
-
-    private fun button(label: String, action: (View) -> Unit) = Button(this).apply {
-        text = label
-        tag = label
-        isAllCaps = false
-        setOnClickListener(action)
-        column.addView(this)
-    }
 }

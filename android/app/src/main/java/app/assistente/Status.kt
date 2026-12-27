@@ -2,8 +2,7 @@ package app.assistente
 
 /** Situação atual, mostrada na tela. Fica só na memória. */
 data class Status(
-    val running: Boolean = false,
-    val phase: String = "Desligado",
+    val stage: Stage = Stage.OFF,
     val heard: String? = null,
     val reply: String? = null,
     val heardMs: Long = 0,
@@ -12,6 +11,10 @@ data class Status(
     val music: String? = null,
     val error: String? = null,
 ) {
+    enum class Stage { OFF, WAITING, LISTENING, REPLYING }
+
+    val running get() = stage != Stage.OFF
+
     companion object {
         @Volatile
         var current = Status()

@@ -2,7 +2,7 @@ package app.assistente
 
 import android.content.Context
 
-/** Configurações e medições. Nenhuma fala é gravada. */
+/** Configurações e medições. */
 class Prefs(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("assistente", Context.MODE_PRIVATE)
 
@@ -13,6 +13,24 @@ class Prefs(context: Context) {
     var name: String
         get() = prefs.getString("name", null) ?: "Jarvis"
         set(value) = prefs.edit().putString("name", value.trim().ifEmpty { "Jarvis" }).apply()
+
+    /** Cor escolhida para o anel, antes do ajuste de contraste. */
+    var color: Int
+        get() = prefs.getInt("color", 0xFF4CC3FF.toInt())
+        set(value) = prefs.edit().putInt("color", value).apply()
+
+    var setupDone: Boolean
+        get() = prefs.getBoolean("setupDone", false)
+        set(value) = prefs.edit().putBoolean("setupDone", value).apply()
+
+    var keepHistory: Boolean
+        get() = prefs.getBoolean("keepHistory", true)
+        set(value) = prefs.edit().putBoolean("keepHistory", value).apply()
+
+    /** Atende música, hora e data com a tela bloqueada. */
+    var answerLocked: Boolean
+        get() = prefs.getBoolean("answerLocked", true)
+        set(value) = prefs.edit().putBoolean("answerLocked", value).apply()
 
     /** Confiança mínima, em porcentagem, para aceitar a palavra de ativação. */
     var threshold: Int

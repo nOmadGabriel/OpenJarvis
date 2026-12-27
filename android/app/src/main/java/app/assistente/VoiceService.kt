@@ -2,6 +2,7 @@ package app.assistente
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -81,7 +82,7 @@ class VoiceService : Service() {
 
             override fun onDone(id: String?) = spoken(id)
 
-            @Deprecated("Exigido pela classe base")
+            @Suppress("OVERRIDE_DEPRECATION")
             override fun onError(id: String?) = spoken(id)
 
             override fun onError(id: String?, code: Int) = spoken(id)
@@ -113,7 +114,7 @@ class VoiceService : Service() {
         started = true
         @Suppress("WakelockTimeout") // A escuta é contínua; o usuário desliga pelo app.
         wakeLock.acquire()
-        Status.update { copy(running = true, error = null) }
+        Status.update { copy(stage = Status.Stage.WAITING, error = null) }
         return true
     }
 
@@ -131,7 +132,7 @@ class VoiceService : Service() {
 
     private fun waitForWakeWord() {
         talking = false
-        Status.update { copy(phase = "Esperando “Hey Jarvis”") }
+        Status.update { copy(stage = Status.Stage.WAITING) }
         detection = Detection().also { it.start() }
     }
 
@@ -145,7 +146,10 @@ class VoiceService : Service() {
         prefs.wakeCount++
         audio.requestAudioFocus(focus)
         tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
-        Status.update { copy(phase = "Ouvindo você", heard = null, reply = null, heardMs = 0, replyMs = 0, error = null) }
+        Status.update {
+            copy(stage = Status.Stage.LISTENING, heard = null, reply = null, heardMs = 0, replyMs = 0, error = null)
+        }
+        if (locked()) LockActivity.show(this)
         // Espera o bipe terminar e o microfone ser liberado.
         val current = turn
         main.postDelayed({
@@ -158,7 +162,7 @@ class VoiceService : Service() {
     private fun answer(text: String?, error: Int) {
         Status.update {
             copy(
-                phase = "Respondendo",
+                stage = Status.Stage.REPLYING,
                 heard = text,
                 heardMs = SystemClock.elapsedRealtime() - wakeAt,
                 transcription = transcriber.mode,
@@ -166,7 +170,14 @@ class VoiceService : Service() {
             )
         }
         if (text == null) return say("Não entendi.")
-        when (val command = CommandParser.parse(text)) {
+        val command = CommandParser.parse(text)
+        if (locked() && !prefs.answerLocked && command != Command.Cancel) {
+            return say("Desbloqueie o celular para eu responder.")
+        }
+        if (prefs.keepHistory && command != Command.Cancel) {
+            History(this).add(History.Entry(System.currentTimeMillis(), text, summary(command)))
+        }
+        when (command) {
             is Command.Play -> play(command.query)
             Command.Resume -> media { music.resume() }
             Command.Pause -> media { music.pause() }
@@ -179,6 +190,22 @@ class VoiceService : Service() {
             Command.Cancel -> finishTurn()
             is Command.Unknown -> say("Ainda não sei fazer isso. Ouvi: ${command.text}")
         }
+    }
+
+    private fun locked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun summary(command: Command) = when (command) {
+        is Command.Play -> "Pedido enviado ao Spotify"
+        Command.Resume -> "Continuou a música"
+        Command.Pause -> "Pausou a música"
+        Command.Next -> "Pulou a faixa"
+        Command.Previous -> "Voltou a faixa"
+        Command.WhatIsPlaying -> "Disse o que estava tocando"
+        Command.Time -> "Disse a hora"
+        Command.Date -> "Disse a data"
+        Command.Name -> "Disse o próprio nome"
+        Command.Cancel -> "Cancelou"
+        is Command.Unknown -> "Ainda não sabe fazer isso"
     }
 
     private fun now(pattern: String): String =
@@ -245,7 +272,7 @@ class VoiceService : Service() {
         tone.release()
         audio.abandonAudioFocusRequest(focus)
         if (wakeLock.isHeld) wakeLock.release()
-        Status.update { copy(running = false, phase = "Desligado") }
+        Status.update { copy(stage = Status.Stage.OFF) }
         super.onDestroy()
     }
 
