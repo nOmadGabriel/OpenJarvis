@@ -94,8 +94,33 @@ class AppointmentTest {
         day("agenda de amanhã", dec(28))
         day("o que tem na agenda dia 5", jan(5))
         day("tenho algum compromisso na quinta", dec(31))
+        day("Quais são meus compromissos do dia", dec(27))
+        day("Liste meus compromissos de hoje", dec(27))
+        day("Quais compromissos eu tenho hoje", dec(27))
+        day("Me fale os compromissos do dia 30", dec(30))
+        day("Pode me dizer o que eu tenho amanhã?", dec(28))
         assertEquals(Command.NextAppointment, CommandParser.parse("Qual é o meu próximo compromisso?", now))
         assertTrue(CommandParser.parse("agenda dentista amanhã às 10h", now) is Command.Schedule)
+    }
+
+    @Test
+    fun `relatorio pede o dia inteiro`() {
+        fun report(phrase: String, date: LocalDate) =
+            assertEquals(phrase, Command.ReadDay(date, whole = true), CommandParser.parse(phrase, now))
+        report("Me dê um relatório dos compromissos do dia", dec(27))
+        report("Me faça um relatório dos meus compromissos de hoje, por favor", dec(27))
+        report("Relatório do dia", dec(27))
+        report("Quero o resumo da minha agenda de amanhã", dec(28))
+        report("resumo do dia de amanhã", dec(28))
+        report("relatório de sexta", jan(1))
+        report("Quais são todos os compromissos de hoje?", dec(27))
+    }
+
+    @Test
+    fun `resumo de outro assunto e pedidos de mudanca nao leem a agenda`() {
+        listOf("resumo", "Me dê um resumo", "Me faça um resumo da Revolução Francesa", "resumo do dia da independência",
+            "Apague todos os compromissos de hoje", "Marque um compromisso amanhã às 10h",
+        ).forEach { assertTrue(it, CommandParser.parse(it, now) !is Command.ReadDay) }
     }
 
     private fun dialog(phrase: String, busy: String? = null) =
@@ -156,10 +181,20 @@ class AppointmentTest {
     fun `resumo do dia`() {
         fun event(title: String, hour: Int, allDay: Boolean = false) =
             Agenda.Event(1, title, dec(27).atTime(hour, 0), dec(27).atTime(hour + 1, 0), allDay)
+        val events = listOf(event("Feriado", 0, true), event("Café", 8), event("Dentista", 15))
+        assertEquals("Você ainda tem 2 compromissos hoje.\nO dia todo, Feriado.\nÀs 15h, Dentista.", Agenda.describe(events, dec(27), now))
         assertEquals(
-            "Hoje, domingo, dia 27: o dia todo, Feriado; às 15h, Dentista.",
-            Agenda.describe(listOf(event("Feriado", 0, true), event("Café", 8), event("Dentista", 15)), dec(27), now),
+            "Você tem 3 compromissos hoje, e 1 já passou.\nO dia todo, Feriado.\nÀs 8h, Café.\nÀs 15h, Dentista.",
+            Agenda.describe(events, dec(27), now, whole = true),
         )
-        assertEquals("Amanhã, segunda, dia 28: nada marcado.", Agenda.describe(emptyList(), dec(28), now))
+        assertEquals("Você não tem mais compromissos hoje.", Agenda.describe(listOf(event("Café", 8)), dec(27), now))
+        assertEquals(
+            "Você tem 1 compromisso hoje, que já passou.\nÀs 8h, Café.",
+            Agenda.describe(listOf(event("Café", 8)), dec(27), now, whole = true),
+        )
+        assertEquals("Você não tem compromissos amanhã, segunda, dia 28.", Agenda.describe(emptyList(), dec(28), now))
+        assertEquals("Você não tem compromissos no sábado, dia 2 de janeiro.", Agenda.describe(emptyList(), jan(2), now))
+        val full = Agenda.describe((11..22).map { event("Item $it", it) }, dec(27), now)
+        assertTrue(full, full.startsWith("Você tem 12 compromissos hoje.\n") && (11..22).all { "Item $it." in full })
     }
 }

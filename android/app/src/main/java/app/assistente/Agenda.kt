@@ -110,19 +110,25 @@ class Agenda(private val context: Context) {
         const val REMINDER_MINUTES = 60
         val PERMISSIONS = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
 
-        /** Resumo falado de um dia. Para hoje, conta só o que ainda não terminou. */
-        fun describe(events: List<Event>, date: LocalDate, now: LocalDateTime): String {
-            val today = now.toLocalDate()
-            val left = events.filter { it.allDay || it.end > now }
-            val day = Say.day(date, today).replaceFirstChar { it.uppercase() }
-            if (left.isEmpty()) return "$day: ${if (date == today) "nada mais marcado" else "nada marcado"}."
-            val list = left.take(MAX_SPOKEN).joinToString("; ") {
-                if (it.allDay || it.start.toLocalDate() < date) "o dia todo, ${it.title}" else "${Say.at(it.start.toLocalTime())}, ${it.title}"
+        /** Lista falada de um dia, com um compromisso por linha. Para hoje, só o que ainda não terminou, a menos que [whole] peça o dia inteiro. */
+        fun describe(events: List<Event>, date: LocalDate, now: LocalDateTime, whole: Boolean = false): String {
+            val today = date == now.toLocalDate()
+            val (left, past) = events.partition { it.allDay || it.end > now }
+            val list = if (whole) events else left
+            val day = if (today) "hoje" else Say.onDay(date, now.toLocalDate())
+            if (list.isEmpty()) return "Você não tem ${if (past.isEmpty()) "" else "mais "}compromissos $day."
+            val still = if (past.isNotEmpty() && !whole) "ainda " else ""
+            val count = if (list.size == 1) "1 compromisso" else "${list.size} compromissos"
+            val gone = when {
+                !whole || past.isEmpty() -> ""
+                past.size == list.size -> if (past.size == 1) ", que já passou" else ", e todos já passaram"
+                past.size == 1 -> ", e 1 já passou"
+                else -> ", e ${past.size} já passaram"
             }
-            val more = if (left.size > MAX_SPOKEN) "; e mais ${left.size - MAX_SPOKEN}" else ""
-            return "$day: $list$more."
+            return "Você ${still}tem $count $day$gone.\n" + list.joinToString("\n") {
+                val time = if (it.allDay || it.start.toLocalDate() < date) "o dia todo" else Say.at(it.start.toLocalTime())
+                "${time.replaceFirstChar(Char::uppercase)}, ${it.title}."
+            }
         }
-
-        private const val MAX_SPOKEN = 5
     }
 }

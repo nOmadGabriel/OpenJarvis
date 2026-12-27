@@ -10,7 +10,8 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Entende comandos simples: hora, data, tocar uma busca no Spotify, pausar, continuar, próxima,
   anterior e "que música é essa?".
 - Marca compromissos no Google Agenda do celular ("marque dentista na quinta às 15h"), sempre com
-  confirmação por voz, e diz o que há na agenda de um dia.
+  confirmação por voz, e lê todos os compromissos de um dia. O "relatório do dia"
+  inclui os que já passaram.
 - Pesquisa e explica assuntos com o Gemini e a Pesquisa Google: responde curto, oferece aprofundar e
   mostra as fontes. Cada pessoa usa a própria chave.
 - Mostra a conversa em um anel luminoso, com cor à escolha de cada pessoa, e guarda o histórico.

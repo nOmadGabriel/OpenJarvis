@@ -5,7 +5,8 @@ import java.time.LocalDateTime
 
 sealed interface Command {
     data class Schedule(val draft: Draft) : Command
-    data class ReadDay(val date: LocalDate) : Command
+    /** [whole] inclui o que já passou no dia. */
+    data class ReadDay(val date: LocalDate, val whole: Boolean = false) : Command
     data object NextAppointment : Command
     data class Search(val question: String) : Command
     data class Play(val query: String) : Command
@@ -53,16 +54,24 @@ object CommandParser {
         "^(?:(?:a|as|o|um|uma|umas|alguma) )?(?:(?:musicas?|cancao|banda|som) (?:(?:d[aeo]s?|chamada) )?)?",
     )
 
-    private const val DAY = "((?:(?:de|para|pra|na|no|em|desta|dessa|proxima|proximo) )*(?:hoje|amanha|depois de amanha" +
+    private const val DAY = "((?:(?:de|do|da|para|pra|na|no|em|desta|dessa|proxima|proximo) )*(?:hoje|amanha|depois de amanha" +
         "|(?:segunda|terca|quarta|quinta|sexta)(?: feira)?(?: que vem)?|sabado|domingo|dia [a-z0-9 ]+))"
     private val nextAppointment = Regex("(?:qual (?:e )?)?(?:o )?(?:meu )?proximo compromisso(?: .*)?")
+    private const val ASK = "(?:(?:voce )?(?:pode |poderia |consegue |quero que voce |quero |gostaria de )?(?:me )?" +
+        "(?:le|leia|ler|list[ae]r?|mostr[ae]r?|fal[ae]r?|diz|diga|dizer|da|de|dar|faz|faca|fazer|pass[ae]r?|cont[ae]r?" +
+        "|ger[ae]r?|abr[ae]|abrir|ver|ouvir|quero|como (?:esta|ta)|(?:qual|quais)(?: e| sao)?) )?"
+    private const val AGENDA = "(?:a )?(?:minha )?agenda"
+    private const val ITEMS = "(?:todos )?(?:os |o )?(?:meus |meu )?compromissos?(?: marcados?)?(?: que (?:eu )?tenho| (?:eu )?tenho)?"
     private val readDay = Regex(
-        "(?:(?:o )?que (?:eu )?(?:tenho|tem)(?: (?:marcado|na agenda|na minha agenda|pra fazer|para fazer))*" +
-            "|(?:quais|qual) (?:sao |e )?(?:os |o )?(?:meus |meu )?compromissos?" +
-            "|(?:(?:le|leia|ler|mostra|mostre|como esta|como ta|qual e|abre) )?(?:a )?(?:minha )?agenda" +
-            "|(?:tenho|tem) (?:algo|alguma coisa|algum compromisso|compromisso)(?: marcado)?" +
-            "|meus compromissos)(?: $DAY)?(?: na (?:minha )?agenda)?",
+        "(?:$ASK(?:o )?que (?:eu )?(?:tenho|tem)(?: (?:marcado|na agenda|na minha agenda|pra fazer|para fazer))*" +
+            "|$ASK(?:$AGENDA|$ITEMS)" +
+            // "Resumo" sozinho pode ser de outro assunto, então precisa dizer do quê ou de que dia.
+            "|$ASK(?:um |o )?(?:breve )?(?:relatorio|resumo)" +
+            "(?: (?:de|da|do|dos|com|sobre) (?:$AGENDA|$ITEMS)| diario|(?= .))" +
+            "|(?:tenho|tem) (?:algo|alguma coisa|algum compromisso|compromissos?)(?: marcado)?" +
+            ")(?: (?:do|no|deste|desse) (?:meu )?dia)?(?: $DAY)?(?: na (?:minha )?agenda)?",
     )
+    private val wholeDay = Regex("\\b(?:relatorio|resumo|todos)\\b")
 
     /** Só o que parece pergunta ou pedido de pesquisa vai para a internet; o resto fica no celular. */
     private val question = Regex(
@@ -99,9 +108,10 @@ object CommandParser {
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
         if (nextAppointment.matches(body)) return Command.NextAppointment
         readDay.matchEntire(body)?.let { match ->
+            val whole = wholeDay.containsMatchIn(body)
             val day = match.groupValues[1]
-            if (day.isEmpty()) return Command.ReadDay(now.toLocalDate())
-            AppointmentParser.day(day, now)?.let { return Command.ReadDay(it) }
+            if (day.isEmpty()) return Command.ReadDay(now.toLocalDate(), whole)
+            AppointmentParser.day(day, now)?.let { return Command.ReadDay(it, whole) }
         }
         AppointmentParser.parse(spoken, now)?.let { return Command.Schedule(it) }
         play.matchEntire(body)?.groups?.get(1)?.let { group ->

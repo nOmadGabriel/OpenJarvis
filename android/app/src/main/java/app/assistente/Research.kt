@@ -12,8 +12,14 @@ import org.json.JSONObject
 class Research(private val key: String) {
     data class Source(val title: String, val url: String)
 
-    /** [suggestions] é o HTML das sugestões do Google, que os termos do serviço mandam exibir junto. */
-    data class Answer(val text: String, val sources: List<Source>, val suggestions: String?)
+    /**
+     * [suggestions] é o HTML das sugestões do Google, que os termos do serviço mandam exibir junto.
+     * [fromAi] é falso para o que o app montou no próprio celular, como a lista da agenda.
+     */
+    data class Answer(
+        val text: String, val sources: List<Source> = emptyList(), val suggestions: String? = null,
+        val fromAi: Boolean = true,
+    )
 
     data class Message(val fromUser: Boolean, val text: String)
 

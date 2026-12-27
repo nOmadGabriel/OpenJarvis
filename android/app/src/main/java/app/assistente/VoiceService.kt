@@ -210,9 +210,13 @@ class VoiceService : Service() {
             Command.Date -> say("Hoje é ${now("EEEE, d 'de' MMMM")}.")
             Command.Name -> say("Meu nome é ${prefs.name}.")
             Command.Cancel -> finishTurn()
-            is Command.ReadDay -> say(
-                withAgenda { Agenda.describe(agenda.day(command.date), command.date, LocalDateTime.now()) },
-            )
+            is Command.ReadDay -> {
+                val list = withAgenda {
+                    Agenda.describe(agenda.day(command.date), command.date, LocalDateTime.now(), command.whole)
+                }
+                if ('\n' in list) Status.update { copy(answer = Research.Answer(list, fromAi = false)) }
+                say(list)
+            }
             Command.NextAppointment -> say(withAgenda(::nextAppointment))
             is Command.Search -> research(listOf(Research.Message(true, command.question)))
             is Command.Schedule -> Unit
@@ -380,7 +384,7 @@ class VoiceService : Service() {
         Status.update { copy(reply = text) }
         afterSpeech = then
         val id = (++speech).toString()
-        if (!ttsReady || tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
+        if (!ttsReady || tts.speak(text.take(TextToSpeech.getMaxSpeechInputLength()), TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
             return spoken(id)
         }
         main.postDelayed({ spoken(id) }, SPEECH_TIMEOUT_MS + text.length * 100L)

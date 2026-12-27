@@ -248,6 +248,12 @@ object Say {
 
     fun month(date: LocalDate): String = date.month.getDisplayName(TextStyle.FULL, BRAZIL)
 
+    /** O dia no meio de uma frase: "amanhã, segunda, dia 28" ou "na sexta, dia 1 de janeiro". */
+    fun onDay(date: LocalDate, today: LocalDate): String {
+        val near = date == today || date == today.plusDays(1)
+        return (if (near) "" else if (date.dayOfWeek >= DayOfWeek.SATURDAY) "no " else "na ") + day(date, today)
+    }
+
     fun day(date: LocalDate, today: LocalDate): String {
         val name = date.dayOfWeek.getDisplayName(TextStyle.FULL, BRAZIL).removeSuffix("-feira")
         val month = if (date.month == today.month && date.year == today.year) {

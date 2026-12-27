@@ -10,7 +10,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ScrollView
 
-/** Resposta de pesquisa inteira, com as fontes e as sugestões do Google. */
+/** Resposta longa em um painel que rola: a lista da agenda ou uma pesquisa inteira, com as fontes e as sugestões do Google. */
 @SuppressLint("ViewConstructor")
 class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollView(ui.context) {
     private var shown: Research.Answer? = null
@@ -37,6 +37,7 @@ class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollVi
                 setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(18))
                 addView(ui.text(answer.text, 17f))
                 answer.suggestions?.let { addView(suggestions(it), ui.wide()) }
+                if (!answer.fromAi) return@apply
                 if (answer.sources.isEmpty()) {
                     addView(ui.text("Sem fontes: a IA respondeu sem pesquisar.", 14f, color = Palette.SOFT))
                 } else {
