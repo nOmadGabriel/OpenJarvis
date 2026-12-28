@@ -12,7 +12,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -26,8 +25,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -42,14 +39,13 @@ class VoiceService : Service() {
     private lateinit var music: MusicController
     private lateinit var agenda: Agenda
     private lateinit var transcriber: Transcriber
-    private lateinit var tts: TextToSpeech
+    private lateinit var speaker: Speaker
     private lateinit var wakeLock: PowerManager.WakeLock
     private lateinit var focus: AudioFocusRequest
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val tone by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
 
     private var started = false
-    private var ttsReady = false
     private var talking = false
     private var afterSpeech: (() -> Unit)? = null
     private var turn = 0
@@ -67,30 +63,16 @@ class VoiceService : Service() {
         transcriber = Transcriber(this)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "assistente:escuta")
-        val speech = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            .setAudioAttributes(speech).build()
-        tts = TextToSpeech(this) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS &&
-                tts.setLanguage(Locale.forLanguageTag("pt-BR")) >= TextToSpeech.LANG_AVAILABLE
-            if (ttsReady) tts.setAudioAttributes(speech) else Status.update { copy(error = "Sem voz em português") }
-        }
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {
+            .setAudioAttributes(Speaker.ATTRIBUTES).build()
+        speaker = Speaker(
+            this, prefs,
+            onStart = { id ->
                 val delay = SystemClock.elapsedRealtime() - wakeAt
                 Status.update { if (replyMs == 0L && id != WAIT_ID) copy(replyMs = delay) else this }
-            }
-
-            override fun onDone(id: String?) = spoken(id)
-
-            @Suppress("OVERRIDE_DEPRECATION")
-            override fun onError(id: String?) = spoken(id)
-
-            override fun onError(id: String?, code: Int) = spoken(id)
-        })
+            },
+            onDone = ::spoken,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -153,6 +135,7 @@ class VoiceService : Service() {
         detection = null
         prefs.wakeCount++
         audio.requestAudioFocus(focus)
+        speaker.prepare()
         Status.update {
             copy(stage = Status.Stage.LISTENING, heard = null, reply = null, answer = null, heardMs = 0, replyMs = 0, error = null)
         }
@@ -164,7 +147,7 @@ class VoiceService : Service() {
         turn++
         speech++
         afterSpeech = null
-        tts.stop()
+        speaker.stop()
         finishTurn()
     }
 
@@ -249,9 +232,9 @@ class VoiceService : Service() {
     /** Pesquisa, responde e continua ouvindo enquanto a pessoa quiser saber mais do assunto. */
     private fun research(conversation: List<Research.Message>) {
         val key = KeyVault(this).read()
-            ?: return say("Para pesquisar, abra o app e siga os passos em Ajustes, Pesquisa na internet.", Status.Scene.TALK)
+            ?: return say("Para pesquisar, abra o app e siga os passos em Ajustes, Pesquisa e perguntas.", Status.Scene.TALK)
         Status.update { copy(stage = Status.Stage.SEARCHING) }
-        if (ttsReady) tts.speak("Um instante.", TextToSpeech.QUEUE_FLUSH, null, WAIT_ID)
+        speaker.speak("Um instante.", WAIT_ID)
         val current = turn
         thread(name = "pesquisa") {
             val result = runCatching { Research(key).ask(conversation, LocalDate.now()) }
@@ -395,10 +378,11 @@ class VoiceService : Service() {
     }
 
     private fun speak(text: String, id: String) {
-        if (!ttsReady || tts.speak(text.take(TextToSpeech.getMaxSpeechInputLength()), TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) {
-            return spoken(id)
-        }
-        main.postDelayed({ spoken(id) }, SPEECH_TIMEOUT_MS + text.length * 100L)
+        speaker.speak(text, id)
+        main.postDelayed({
+            if (id == speech.toString() && afterSpeech != null) speaker.stop()
+            spoken(id)
+        }, SPEECH_TIMEOUT_MS + (text.length * 100L / prefs.speed).toLong())
     }
 
     private fun spoken(id: String?) {
@@ -420,7 +404,7 @@ class VoiceService : Service() {
         main.removeCallbacksAndMessages(null)
         detection?.stop()
         transcriber.stop()
-        tts.shutdown()
+        speaker.shutdown()
         tone.release()
         audio.abandonAudioFocusRequest(focus)
         if (wakeLock.isHeld) wakeLock.release()

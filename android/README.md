@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.5, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.7, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -16,6 +16,8 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
   mostra as fontes. Cada pessoa usa a própria chave.
 - Tem três visuais, em Ajustes > Aparência: o anel luminoso (Futurista), o Consultório e a Coruja no galho, que cochila,
   ouve, folheia livros, escreve no quadro e prepara a resposta no caldeirão. A cor é de cada pessoa.
+- Fala com a voz do celular ou com uma de 10 vozes que rodam no próprio aparelho, em Ajustes > Voz. Elas são baixadas
+  uma vez (129 MB). Voz e velocidade são de cada visual.
 - Guarda o histórico da conversa.
 - Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
@@ -24,7 +26,7 @@ Ainda não tem modelo de IA no aparelho, e não remarca nem apaga compromissos.
 ## Privacidade
 
 - O áudio da espera pela ativação não sai do aparelho.
-- O app usa a internet só para pesquisar. O texto da pergunta e a conversa sobre o assunto vão para o
+- O app usa a internet só para pesquisar e para baixar as vozes. Com as vozes do app, nada do que ele fala sai do aparelho. O texto da pergunta e a conversa sobre o assunto vão para o
   Google, que no plano grátis pode usá-los para melhorar produtos. Agenda, histórico e música não vão.
 - A chave do Gemini é digitada no app e fica cifrada no celular. Nunca a coloque no repositório.
 - Depois da ativação, a transcrição usa o reconhecedor do Android. Se o português não estiver
@@ -54,6 +56,11 @@ O controle usa os comandos de mídia do Android. A API do Spotify não é usada 
 
 As letras são a [Nunito](https://github.com/googlefonts/nunito), a Alegreya, a Macondo e a Grandstander, sob a licença
 OFL 1.1. Os textos das licenças vão dentro do app.
+
+As vozes são do [Supertonic 3](https://github.com/supertone-inc/supertonic), da Supertone: código MIT e modelo OpenRAIL-M, que
+proíbe usos nocivos, como enganar pessoas. O app baixa o pacote convertido pelo
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e confere o SHA-256. O pacote é aberto com o
+[bzip2](https://central.sonatype.com/artifact/org.itadaki/bzip2), de Matthew Francis, sob a licença MIT.
 
 Os modelos do [openWakeWord](https://github.com/dscripka/openWakeWord) são CC BY-NC-SA 4.0: só uso
 não comercial. Por isso não ficam no repositório, e o APK gerado não pode ser vendido. Os áudios de

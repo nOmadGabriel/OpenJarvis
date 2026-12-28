@@ -54,8 +54,8 @@ android {
         applicationId = "app.assistente"
         minSdk = 31
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.6.2"
+        versionCode = 10
+        versionName = "0.7.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {
@@ -72,6 +72,7 @@ androidComponents {
 
 dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:$onnxRuntime")
+    implementation("org.itadaki:bzip2:0.9.1")
     testImplementation("com.microsoft.onnxruntime:onnxruntime:$onnxRuntime")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

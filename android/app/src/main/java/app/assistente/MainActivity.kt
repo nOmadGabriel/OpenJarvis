@@ -46,6 +46,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 /** Telas do app: primeiro uso, Início, Hoje, Histórico, Ajustes e, dentro dele, Testes. */
 class MainActivity : Activity() {
@@ -63,6 +64,8 @@ class MainActivity : Activity() {
     private lateinit var agenda: Agenda
     private lateinit var ui: Ui
     private var backdrop: Backdrop? = null
+    private var voiceCardView: View? = null
+    private var speaker: Speaker? = null
     private lateinit var steps: List<Step>
     private var screen = Screen.HOME
     private var step = 0
@@ -130,6 +133,8 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         main.removeCallbacks(tick)
+        speaker?.shutdown()
+        speaker = null
         super.onPause()
     }
 
@@ -537,6 +542,7 @@ class MainActivity : Activity() {
         addView(ui.heading("Ajustes"))
         addView(skinCard())
         addView(colorCard())
+        addView(voiceCard().also { voiceCardView = it })
         addView(
             ui.card().apply {
                 addView(ui.heading("Nome do assistente", 18f))
@@ -756,6 +762,84 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun voiceCard(): View = ui.card(12).apply {
+        addView(ui.heading("Voz", 18f))
+        if (!VoicePack.installed(context)) {
+            addView(ui.text("Usando a voz do celular. Baixe 10 vozes, femininas e masculinas, que funcionam sem internet."))
+            val note = ui.text("", 14f, color = ui.skin.soft)
+            val get = ui.primary("") { VoicePack.download(context) }
+            addView(note)
+            addView(get)
+            update = {
+                val progress = VoicePack.progress
+                if (progress == null && VoicePack.installed(context)) {
+                    show(Screen.SETTINGS)
+                } else {
+                    get.isEnabled = progress == null
+                    get.text = if (progress == null) "Baixar vozes" else "Baixando, $progress%"
+                    note.text = VoicePack.error ?: "São ${VoicePack.MEGABYTES} MB, uma vez só. Prefira o Wi-Fi e deixe o app aberto."
+                }
+            }
+        } else {
+            addView(ui.text("Toque para escolher e ouvir. Vale para a aparência ${ui.skin.label}.", 14f, color = ui.skin.soft))
+            Voice.entries.chunked(2).forEach { pair ->
+                addView(ui.row(10).apply { pair.forEach { addView(voiceButton(it.label, it), LinearLayout.LayoutParams(0, -2, 1f)) } })
+            }
+            addView(voiceButton("Voz do celular", null), ui.wide())
+        }
+        val pace = ui.text("", weight = 700)
+        fun label(value: Int) {
+            pace.text = "Velocidade: ${value + 70}%"
+        }
+        val start = (prefs.speed * 100).roundToInt() - 70
+        label(start)
+        addView(pace)
+        addView(
+            slider("Velocidade da voz", 60, start, ::label) {
+                prefs.speed = (it + 70) / 100f
+                sample()
+            }.apply { progressTintList = ColorStateList.valueOf(ui.accent) },
+            ui.wide(ui.dp(48)),
+        )
+        if (VoicePack.installed(context)) {
+            addView(ui.text("Vozes Supertonic 3, da Supertone. Nada do que ele fala sai do celular.", 14f, color = ui.skin.soft))
+            addView(ui.button("Apagar vozes", height = 44) {
+                ui.dialog().setMessage("Apagar as vozes baixadas? Ele volta a usar a voz do celular.")
+                    .setPositiveButton("Apagar") { _, _ ->
+                        speaker?.stop()
+                        VoicePack.delete(context)
+                        show(Screen.SETTINGS)
+                    }
+                    .setNegativeButton("Cancelar", null).show()
+            })
+        }
+    }
+
+    private fun voiceButton(label: String, voice: Voice?): View {
+        val on = prefs.voice == voice
+        return ui.button(label, if (on) ui.accent else ui.skin.raised, if (on) ui.skin.onAccent else ui.skin.text, 48) {
+            prefs.voice = voice
+            sample()
+            // Troca só este cartão, para a tela não voltar ao topo.
+            val card = voiceCardView ?: return@button
+            val place = card.parent as LinearLayout
+            val at = place.indexOfChild(card)
+            val params = card.layoutParams
+            place.removeViewAt(at)
+            place.addView(voiceCard().also { voiceCardView = it }, at, params)
+        }.apply {
+            isSelected = on
+            setPadding(ui.dp(6), paddingTop, ui.dp(6), paddingBottom)
+            contentDescription = if (on) "$label, escolhida" else label
+        }
+    }
+
+    /** Fala uma amostra com a voz e a velocidade escolhidas. */
+    private fun sample() {
+        val speaker = speaker ?: Speaker(this, prefs, {}, {}).also { speaker = it }
+        speaker.speak("Oi, meu nome é ${prefs.name}. Como posso ajudar você hoje?", "amostra")
+    }
+
     private fun paint(color: Int) {
         prefs.color = color
         show(Screen.SETTINGS)
@@ -812,6 +896,7 @@ class MainActivity : Activity() {
             progress = start
             contentDescription = label
             thumbTintList = ColorStateList.valueOf(ui.skin.text)
+            progressBackgroundTintList = ColorStateList.valueOf(ui.skin.soft)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                     if (fromUser) change(value)

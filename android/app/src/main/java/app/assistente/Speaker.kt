@@ -1,0 +1,188 @@
+package app.assistente
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Log
+import java.util.Locale
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/**
+ * Fala com a voz escolhida em Ajustes. Sem as vozes baixadas, ou se elas falharem, usa a do celular.
+ * [onStart] e [onDone] recebem a identificação da fala, em qualquer thread.
+ */
+class Speaker(
+    private val context: Context, private val prefs: Prefs, private val onStart: (String) -> Unit, private val onDone: (String) -> Unit,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var phone: TextToSpeech
+    private var phoneReady = false
+    private var phoneFailed = false
+    private var waiting: (() -> Unit)? = null
+    @Volatile private var current: Speech? = null
+
+    init {
+        phone = TextToSpeech(context) { status ->
+            phoneReady = status == TextToSpeech.SUCCESS &&
+                phone.setLanguage(Locale.forLanguageTag("pt-BR")) >= TextToSpeech.LANG_AVAILABLE
+            phoneFailed = !phoneReady
+            if (phoneReady) phone.setAudioAttributes(ATTRIBUTES)
+            waiting?.invoke()
+            waiting = null
+        }
+        phone.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String) = this@Speaker.onStart(id)
+            override fun onDone(id: String) = this@Speaker.onDone(id)
+
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun onError(id: String) = this@Speaker.onDone(id)
+            override fun onError(id: String, code: Int) = this@Speaker.onDone(id)
+        })
+    }
+
+    private fun own() = prefs.voice != null && VoicePack.installed(context)
+
+    /** Carrega a voz enquanto a pessoa ainda está falando. */
+    fun prepare() {
+        if (own()) thread(name = "voz-preparo") { runCatching { VoiceEngine.load(context) } }
+    }
+
+    fun speak(text: String, id: String) {
+        stop()
+        val voice = prefs.voice
+        if (voice == null || !own()) return usePhone(text, id)
+        current = Speech(text, id, voice, prefs.speed).also { it.start() }
+    }
+
+    private fun usePhone(text: String, id: String) {
+        if (!phoneReady && !phoneFailed) {
+            waiting = { usePhone(text, id) }
+            return
+        }
+        if (phoneFailed) Status.update { copy(error = "Sem voz em português") }
+        phone.setSpeechRate(prefs.speed)
+        val asked = phoneReady &&
+            phone.speak(text.take(TextToSpeech.getMaxSpeechInputLength()), TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS
+        if (!asked) onDone(id)
+    }
+
+    fun stop() {
+        waiting = null
+        current?.alive = false
+        current = null
+        phone.stop()
+    }
+
+    fun shutdown() {
+        stop()
+        phone.shutdown()
+    }
+
+    /** Prepara as frases em uma thread e toca em outra, para a voz começar antes de o texto acabar. */
+    private inner class Speech(private val text: String, private val id: String, private val voice: Voice, private val speed: Float) {
+        @Volatile var alive = true
+        private val ready = LinkedBlockingQueue<FloatArray>()
+
+        /** O que ainda falta falar se a voz falhar no meio. */
+        @Volatile private var failedFrom: String? = null
+
+        fun start() {
+            thread(name = "voz-preparo") {
+                val phrases = Supertonic.phrases(text)
+                for ((i, phrase) in phrases.withIndex()) {
+                    val sound = runCatching { VoiceEngine.speak(context, phrase, voice, speed) { alive } }.getOrElse {
+                        Log.w(TAG, "Voz do app falhou", it)
+                        failedFrom = phrases.drop(i).joinToString(" ")
+                        null
+                    }
+                    if (sound == null || !alive) break
+                    ready.put(sound)
+                }
+                ready.put(END)
+            }
+            thread(name = "voz") {
+                runCatching(::play).onFailure {
+                    Log.w(TAG, "Som não tocou", it)
+                    if (failedFrom == null) failedFrom = text
+                }
+                main.post { finish() }
+            }
+        }
+
+        private fun finish() {
+            if (!alive || current !== this) return
+            current = null
+            failedFrom?.let { usePhone(it, id) } ?: onDone(id)
+        }
+
+        private fun play() {
+            val format = AudioFormat.Builder().setSampleRate(Supertonic.RATE).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
+            val least = AudioTrack.getMinBufferSize(Supertonic.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+            val track = AudioTrack.Builder().setAudioAttributes(ATTRIBUTES).setAudioFormat(format)
+                .setBufferSizeInBytes(maxOf(least, Supertonic.RATE)).setTransferMode(AudioTrack.MODE_STREAM).build()
+            try {
+                var written = 0
+                while (alive) {
+                    val sound = ready.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                    if (sound === END) break
+                    if (written == 0) {
+                        track.play()
+                        onStart(id)
+                    }
+                    written += write(track, sound) + write(track, PAUSE)
+                }
+                if (alive && written > 0) drain(track, written)
+            } finally {
+                runCatching { track.pause() }
+                track.release()
+            }
+        }
+
+        /** Em pedaços curtos, para um toque interromper na hora. */
+        private fun write(track: AudioTrack, sound: FloatArray): Int {
+            var at = 0
+            while (alive && at < sound.size) {
+                val done = track.write(sound, at, minOf(STEP, sound.size - at), AudioTrack.WRITE_BLOCKING)
+                check(done > 0) { "saída de som retornou $done" }
+                at += done
+            }
+            return at
+        }
+
+        /** Espera tocar o que ficou na fila do Android; desiste se o som parar de andar. */
+        private fun drain(track: AudioTrack, written: Int) {
+            track.stop()
+            var last = -1
+            var movedAt = SystemClock.elapsedRealtime()
+            while (alive) {
+                val at = track.playbackHeadPosition
+                if (at >= written) return
+                val now = SystemClock.elapsedRealtime()
+                if (at != last) movedAt = now else if (now - movedAt > 600) return
+                last = at
+                Thread.sleep(20)
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "Assistente"
+        private const val STEP = Supertonic.RATE / 20
+        private val END = FloatArray(0)
+        private val PAUSE = FloatArray(Supertonic.RATE / 5)
+
+        val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+}

@@ -25,6 +25,19 @@ class Prefs(context: Context) {
 
     private fun colorKey() = if (skin == Skin.FUTURIST) "color" else "color_${skin.name}"
 
+    /** Voz deste tema; nulo usa a voz do celular. Só vale depois de baixar as vozes. */
+    var voice: Voice?
+        get() = when (val name = prefs.getString("voice_${skin.name}", null)) {
+            PHONE -> null
+            else -> Voice.entries.find { it.name == name } ?: Voice.F5
+        }
+        set(value) = prefs.edit().putString("voice_${skin.name}", value?.name ?: PHONE).apply()
+
+    /** Velocidade da fala neste tema; 1 é a normal. */
+    var speed: Float
+        get() = prefs.getFloat("speed_${skin.name}", 1f)
+        set(value) = prefs.edit().putFloat("speed_${skin.name}", value).apply()
+
     var setupDone: Boolean
         get() = prefs.getBoolean("setupDone", false)
         set(value) = prefs.edit().putBoolean("setupDone", value).apply()
@@ -70,4 +83,8 @@ class Prefs(context: Context) {
     var wakeCount: Int
         get() = prefs.getInt("wakeCount", 0)
         set(value) = prefs.edit().putInt("wakeCount", value).apply()
+
+    private companion object {
+        const val PHONE = "celular"
+    }
 }
