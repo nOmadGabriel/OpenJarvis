@@ -217,7 +217,7 @@ object ClockParser {
         return total.takeIf { it in 1..MAX_SECONDS }
     }
 
-    private fun number(said: String): Int? {
+    internal fun number(said: String): Int? {
         if (said.firstOrNull()?.isDigit() == true) return said.toIntOrNull()
         val words = said.split(" e ")
         val first = TENS.indexOf(words[0])

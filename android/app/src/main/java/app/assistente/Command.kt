@@ -9,6 +9,7 @@ sealed interface Command {
     data class ReadDay(val date: LocalDate, val whole: Boolean = false) : Command
     data object NextAppointment : Command
     data class Clock(val order: ClockOrder) : Command
+    data class Volume(val order: VolumeOrder) : Command
     data class OpenApp(val name: String) : Command
     data class Search(val question: String) : Command
     data class Play(val query: String) : Command
@@ -112,6 +113,7 @@ object CommandParser {
         val body = folded.substring(start, end)
 
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
+        VolumeParser.parse(spoken)?.let { return Command.Volume(it) }
         ClockParser.parse(spoken, now)?.let { return Command.Clock(it) }
         if (nextAppointment.matches(body)) return Command.NextAppointment
         readDay.matchEntire(body)?.let { match ->

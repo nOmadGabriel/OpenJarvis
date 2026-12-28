@@ -32,6 +32,7 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /** Escuta a palavra de ativação e conduz a conversa: ouvir, entender, agir e responder. */
 class VoiceService : Service() {
@@ -213,6 +214,7 @@ class VoiceService : Service() {
             is Command.Search -> research(listOf(Research.Message(true, command.question)))
             is Command.Schedule -> Unit
             is Command.Clock -> askClock(command.order)
+            is Command.Volume -> volume(command.order)
             is Command.OpenApp -> openApp(command.name)
             is Command.Unknown -> say("Ainda não sei fazer isso. Se for uma pesquisa, comece com: pesquise.", Status.Scene.TALK)
         }
@@ -433,6 +435,24 @@ class VoiceService : Service() {
         }
     }
 
+    private fun volume(order: VolumeOrder) {
+        val control = VolumeControl(this)
+        val label = order.sound.label
+        val refused = "O Android não deixou mudar esse volume. Veja se o Não perturbe está ligado."
+        // No mudo a voz do assistente também some, então ele avisa antes.
+        if (order.level == 0 && order.sound == VolumeOrder.Sound.MEDIA) {
+            return say("Deixando sem som. Eu também fico mudo.", Status.Scene.TALK) {
+                control.apply(order)
+                finishTurn()
+            }
+        }
+        if (!control.apply(order)) return say(refused, Status.Scene.TALK)
+        val real = control.now(order.sound)
+        // O celular tem poucos degraus: 50% pode virar 53%, e repetir o que foi pedido soa melhor.
+        val now = order.level?.takeIf { it > 0 && abs(it - real) < 8 } ?: real
+        say(if (now == 100) "$label no máximo." else if (now == 0) "$label no zero." else "$label em $now%.", Status.Scene.TALK)
+    }
+
     private fun openApp(name: String) {
         val apps = Apps(this)
         val app = apps.find(name) ?: return say("Não encontrei $name neste celular.", Status.Scene.TALK)
@@ -477,6 +497,7 @@ class VoiceService : Service() {
         is Command.Schedule -> "Marcou um compromisso"
         is Command.Search -> "Pesquisou na internet"
         is Command.Clock -> "Falou com o relógio"
+        is Command.Volume -> if (command.order.level == null && command.order.change == null) "Disse o volume" else "Mudou o volume"
         is Command.OpenApp -> "Abriu um app"
         is Command.Unknown -> "Ainda não sabe fazer isso"
     }

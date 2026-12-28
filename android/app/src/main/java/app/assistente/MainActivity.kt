@@ -553,7 +553,7 @@ class MainActivity : Activity() {
             ui.card(14).apply {
                 addView(ui.heading("Com a tela bloqueada", 18f))
                 addView(
-                    ui.toggle("Música, pesquisa, hora e data", "Responde direto", prefs.answerLocked) { prefs.answerLocked = it },
+                    ui.toggle("Música, volume, pesquisa e hora", "Responde direto", prefs.answerLocked) { prefs.answerLocked = it },
                 )
                 addView(
                     ui.toggle("Alarme e timer", "Marca e repete a hora. Para cancelar, é preciso desbloquear", prefs.clockLocked) {
