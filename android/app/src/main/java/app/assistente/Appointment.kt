@@ -165,7 +165,7 @@ object AppointmentParser {
     }
 
     /** O dia e se ele veio de um dia da semana igual ao de hoje. */
-    private fun date(text: Text, now: LocalDateTime): Pair<LocalDate, Boolean>? {
+    internal fun date(text: Text, now: LocalDateTime): Pair<LocalDate, Boolean>? {
         val today = now.toLocalDate()
         val exact = text.take(dayMonth)?.let { (day, month, year) ->
             yearly(number(day), MONTHS.indexOf(month) + 1, year, today)
@@ -216,10 +216,13 @@ object AppointmentParser {
     }
 
     /** Texto original e sua versão sem acentos, com os mesmos índices. Cada trecho entendido sai dos dois. */
-    private class Text(spoken: String) {
+    internal class Text(spoken: String) {
         var original = tidy(spoken.map { if (it.isLetterOrDigit() || it == ':' || it == '/') it else ' ' }.joinToString(""))
             private set
         val folded get() = fold(original)
+
+        /** Todos os grupos, começando pelo trecho inteiro, sem tirar nada do texto. */
+        fun find(regex: Regex): List<String>? = regex.find(folded)?.groupValues
 
         fun take(regex: Regex): List<String>? {
             val match = regex.find(folded) ?: return null

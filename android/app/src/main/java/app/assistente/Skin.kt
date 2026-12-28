@@ -30,7 +30,7 @@ enum class Skin(
         bar = 0xFF0B1510.toInt(), onAccent = 0xFF0B1510.toInt(), drawings = "coruja.txt",
         words = Words(
             waiting = "Pode chamar", listening = "A coruja está atenta", searching = "Folheando os livros",
-            writing = "Anotando na agenda", touch = "aqui", stop = "na coruja", color = "Cor da magia",
+            writing = "Anotando", touch = "aqui", stop = "na coruja", color = "Cor da magia",
         ),
     ),
     CLINIC(
@@ -40,7 +40,7 @@ enum class Skin(
         bar = 0xFFFFFAF4.toInt(), onAccent = 0xFFFFFFFF.toInt(), light = true, drawings = "consultorio.txt",
         words = Words(
             waiting = "Pode chamar", listening = "O cérebro está atento", searching = "Consultando os livros",
-            writing = "Anotando na agenda", touch = "aqui", stop = "no cérebro",
+            writing = "Anotando", touch = "aqui", stop = "no cérebro",
         ),
     );
 

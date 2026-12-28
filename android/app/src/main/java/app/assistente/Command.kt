@@ -8,6 +8,8 @@ sealed interface Command {
     /** [whole] inclui o que já passou no dia. */
     data class ReadDay(val date: LocalDate, val whole: Boolean = false) : Command
     data object NextAppointment : Command
+    data class Clock(val order: ClockOrder) : Command
+    data class OpenApp(val name: String) : Command
     data class Search(val question: String) : Command
     data class Play(val query: String) : Command
     data object Resume : Command
@@ -45,6 +47,10 @@ object CommandParser {
         Regex("(?:que horas sao(?: agora| ai)?|(?:me )?(?:diz|diga|fala|fale) (?:as|a) horas?.*|horas)") to Command.Time,
         Regex("(?:que dia (?:da semana )?(?:e )?(?:hoje|mesmo)?(?: hoje| mesmo)?|(?:qual (?:e )?(?:a )?|que )data(?: e| de)?(?: hoje)?)") to Command.Date,
         Regex("(?:(?:qual (?:e )?(?:o )?)?seu nome|como voce se chama|quem e voce)") to Command.Name,
+    )
+    private val open = Regex(
+        "(?:abr(?:a|e|ir)|acess(?:a|e|ar)|entr(?:a|e|ar) (?:no|na|em)|inici(?:a|e|ar))(?: ai)? (?:(?:o|a|os|as|meu|minha) )?" +
+            "(?:(?:app|aplicativo|programa) (?:(?:do|da|de|dos|das|o|a) )?)?(.+?)(?: (?:pra|para) mim)?",
     )
     private val play = Regex(
         "(?:toca|tocar|toque|coloca|colocar|coloque|bota|botar|bote|poe|ponha|reproduz|reproduzir|reproduza" +
@@ -106,6 +112,7 @@ object CommandParser {
         val body = folded.substring(start, end)
 
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
+        ClockParser.parse(spoken, now)?.let { return Command.Clock(it) }
         if (nextAppointment.matches(body)) return Command.NextAppointment
         readDay.matchEntire(body)?.let { match ->
             val whole = wholeDay.containsMatchIn(body)
@@ -114,6 +121,9 @@ object CommandParser {
             AppointmentParser.day(day, now)?.let { return Command.ReadDay(it, whole) }
         }
         AppointmentParser.parse(spoken, now)?.let { return Command.Schedule(it) }
+        open.matchEntire(body)?.groups?.get(1)?.let { group ->
+            return Command.OpenApp(text.substring(start + group.range.first, start + group.range.last + 1))
+        }
         play.matchEntire(body)?.groups?.get(1)?.let { group ->
             val skip = filler.find(group.value)?.value?.length ?: 0
             val from = if (skip < group.value.length) group.range.first + skip else group.range.first

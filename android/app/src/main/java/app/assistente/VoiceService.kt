@@ -28,6 +28,7 @@ import android.os.SystemClock
 import android.util.Log
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.concurrent.thread
@@ -38,6 +39,7 @@ class VoiceService : Service() {
     private lateinit var prefs: Prefs
     private lateinit var music: MusicController
     private lateinit var agenda: Agenda
+    private lateinit var clock: ClockControl
     private lateinit var transcriber: Transcriber
     private lateinit var speaker: Speaker
     private lateinit var wakeLock: PowerManager.WakeLock
@@ -60,6 +62,7 @@ class VoiceService : Service() {
         prefs = Prefs(this)
         music = MusicController(this)
         agenda = Agenda(this)
+        clock = ClockControl(this)
         transcriber = Transcriber(this)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "assistente:escuta")
@@ -209,6 +212,8 @@ class VoiceService : Service() {
             Command.NextAppointment -> say(withAgenda(::nextAppointment))
             is Command.Search -> research(listOf(Research.Message(true, command.question)))
             is Command.Schedule -> Unit
+            is Command.Clock -> askClock(command.order)
+            is Command.OpenApp -> openApp(command.name)
             is Command.Unknown -> say("Ainda não sei fazer isso. Se for uma pesquisa, comece com: pesquise.", Status.Scene.TALK)
         }
     }
@@ -218,6 +223,9 @@ class VoiceService : Service() {
     private fun allowedLocked(command: Command) = when (command) {
         Command.Cancel -> true
         is Command.Schedule -> prefs.scheduleLocked
+        is Command.Clock -> prefs.clockLocked &&
+            (command.order !is ClockOrder.StopAlarm && command.order != ClockOrder.StopTimer || clock.ringing())
+        is Command.OpenApp -> false
         is Command.ReadDay, Command.NextAppointment -> prefs.readAgendaLocked
         else -> prefs.answerLocked
     }
@@ -323,6 +331,137 @@ class VoiceService : Service() {
         }
     }
 
+    private fun askClock(order: ClockOrder) {
+        when (order) {
+            is ClockOrder.Alarm -> alarm(order)
+            is ClockOrder.Timer -> timer(order)
+            ClockOrder.NextAlarm -> {
+                val next = clock.next() ?: return say("Nenhum alarme marcado.")
+                say("O próximo alarme é ${ClockTalk.moment(next, LocalDateTime.now())}.")
+            }
+            is ClockOrder.StopAlarm -> stopAlarm(order.time)
+            ClockOrder.StopTimer -> {
+                if (clock.ringing()) return silence(clock::silenceTimer)
+                if (openable()) say("Abri o relógio para você cancelar o timer.", Status.Scene.TALK) { clock.showTimers(); finishTurn() }
+            }
+            ClockOrder.Snooze -> {
+                if (!clock.ringing()) return say("Nenhum alarme está tocando.", Status.Scene.TALK)
+                silence(clock::snooze, "Certo, daqui a pouco ele toca de novo.")
+            }
+        }
+    }
+
+    private fun alarm(order: ClockOrder.Alarm, asked: Int = 0) {
+        val now = LocalDateTime.now()
+        val first = order.first(now)
+        if (first == null) {
+            if (asked > 1) return say("Não entendi a hora, então não marquei.", Status.Scene.TALK)
+            return say(if (asked == 0) "Para que horas?" else "Não entendi. Para que horas?", Status.Scene.TALK) {
+                hear { text, _ ->
+                    Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                    if (text != null && AppointmentParser.confirmation(text) == false) {
+                        say("Tudo bem, não marquei.", Status.Scene.TALK)
+                    } else {
+                        alarm(if (text == null) order else ClockParser.complete(order, text, LocalDateTime.now()), asked + 1)
+                    }
+                }
+            }
+        }
+        if (order.date != null && order.date != first.toLocalDate()) {
+            val why = if (order.date == now.toLocalDate()) {
+                "Esse horário já passou hoje."
+            } else {
+                "O relógio só marca alarme para as próximas 24 horas ou que se repete na semana. Para esse dia, peça para marcar um compromisso."
+            }
+            return say(why, Status.Scene.TALK)
+        }
+        if (!openable()) return
+        if (!clock.set(order)) return say("Não consegui falar com o relógio deste celular.", Status.Scene.TALK)
+        val moment = ClockTalk.moment(first, now)
+        // Se deu certo, o próximo alarme do celular é este ou um que toca antes.
+        await({ clock.next().let { it != null && it <= first } }) { sure ->
+            if (!sure) return@await say("Pedi ao relógio, mas não consegui confirmar o alarme. Confira no app Relógio.", Status.Scene.TALK)
+            val repeats = if (order.days.isEmpty()) "" else ", ${ClockTalk.repeats(order.days)}"
+            Status.update { copy(board = listOfNotNull(order.label ?: "Alarme", moment, repeats.removePrefix(", ").ifEmpty { null })) }
+            say(if (repeats.isEmpty()) "Alarme marcado para $moment." else "Alarme marcado$repeats. O primeiro é $moment.", Status.Scene.BOARD)
+        }
+    }
+
+    private fun timer(order: ClockOrder.Timer, asked: Int = 0) {
+        val seconds = order.seconds
+        if (seconds == null) {
+            if (asked > 1) return say("Não entendi o tempo, então não comecei.", Status.Scene.TALK)
+            return say(if (asked == 0) "De quanto tempo?" else "Não entendi. De quanto tempo?", Status.Scene.TALK) {
+                hear { text, _ ->
+                    Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                    if (text != null && AppointmentParser.confirmation(text) == false) {
+                        say("Tudo bem.", Status.Scene.TALK)
+                    } else {
+                        timer(if (text == null) order else ClockParser.complete(order, text), asked + 1)
+                    }
+                }
+            }
+        }
+        if (!openable()) return
+        if (!clock.set(order)) return say("Não consegui falar com o relógio deste celular.", Status.Scene.TALK)
+        // O Android não informa os timers dos outros apps, então aqui não dá para confirmar.
+        say("Pedi ao relógio um timer de ${ClockTalk.length(seconds)}.", Status.Scene.TALK)
+    }
+
+    private fun stopAlarm(time: LocalTime?) {
+        if (clock.ringing()) return silence(clock::silence)
+        val next = clock.next() ?: return say("Nenhum alarme marcado.")
+        if (!openable()) return
+        // "Das 7" pode ser das 19.
+        val same = time == null || time == next.toLocalTime() || time.plusHours(12) == next.toLocalTime()
+        if (!same || !clock.dismiss(next)) return pickAlarm()
+        val moment = ClockTalk.moment(next, LocalDateTime.now())
+        await({ clock.next() != next }) { gone -> if (gone) say("Certo, o alarme de $moment não vai tocar.") else pickAlarm() }
+    }
+
+    private fun pickAlarm() = say("Abri o relógio para você escolher o alarme.", Status.Scene.TALK) {
+        clock.showAlarms()
+        finishTurn()
+    }
+
+    /** Só mexe no que está tocando agora, nunca nos próximos alarmes. */
+    private fun silence(ask: () -> Boolean, done: String = "Pronto.") {
+        if (!openable()) return
+        ask()
+        await({ !clock.ringing() }) { quiet ->
+            say(if (quiet) done else "Não consegui desligar. Use o botão na tela.", Status.Scene.TALK)
+        }
+    }
+
+    private fun openApp(name: String) {
+        val apps = Apps(this)
+        val app = apps.find(name) ?: return say("Não encontrei $name neste celular.", Status.Scene.TALK)
+        if (!openable()) return
+        say("Abrindo ${app.label}.", Status.Scene.TALK) {
+            if (!apps.open(app)) Status.update { copy(error = "Não consegui abrir ${app.label}") }
+            finishTurn()
+        }
+    }
+
+    private fun openable(): Boolean {
+        if (ClockControl.canOpenApps(this)) return true
+        say("Para isso, escolha este app como assistente do celular. Abra o app e vá em Ajustes, Rever permissões.", Status.Scene.TALK)
+        return false
+    }
+
+    /** Espera até três segundos por [done] e segue com o resultado, se a conversa ainda for a mesma. */
+    private fun await(done: () -> Boolean, then: (Boolean) -> Unit) {
+        val current = turn
+        val limit = SystemClock.elapsedRealtime() + CONFIRM_MS
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                if (!started || turn != current) return
+                val ok = done()
+                if (ok || SystemClock.elapsedRealtime() > limit) then(ok) else main.postDelayed(this, 150)
+            }
+        }, 300)
+    }
+
     private fun summary(command: Command) = when (command) {
         is Command.Play -> "Pedido enviado ao Spotify"
         Command.Resume -> "Continuou a música"
@@ -337,6 +476,8 @@ class VoiceService : Service() {
         is Command.ReadDay, Command.NextAppointment -> "Consultou a agenda"
         is Command.Schedule -> "Marcou um compromisso"
         is Command.Search -> "Pesquisou na internet"
+        is Command.Clock -> "Falou com o relógio"
+        is Command.OpenApp -> "Abriu um app"
         is Command.Unknown -> "Ainda não sabe fazer isso"
     }
 
@@ -507,6 +648,7 @@ class VoiceService : Service() {
         private const val ACTION_RELOAD = "app.assistente.RELOAD"
         private const val SPEECH_TIMEOUT_MS = 20_000L
         private const val WAIT_ID = "espera"
+        private const val CONFIRM_MS = 3_000L
         private const val RETRY_MS = 3_000L
 
         fun start(context: Context) = launch(context, null)

@@ -67,6 +67,11 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("scheduleLocked", true)
         set(value) = prefs.edit().putBoolean("scheduleLocked", value).apply()
 
+    /** Marca, consulta e desliga o que toca no relógio com a tela bloqueada. Cancelar o que ainda vai tocar pede desbloqueio. */
+    var clockLocked: Boolean
+        get() = prefs.getBoolean("clockLocked", true)
+        set(value) = prefs.edit().putBoolean("clockLocked", value).apply()
+
     /** Lê a agenda em voz alta com a tela bloqueada. */
     var readAgendaLocked: Boolean
         get() = prefs.getBoolean("readAgendaLocked", false)

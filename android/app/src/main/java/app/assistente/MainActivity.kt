@@ -556,6 +556,11 @@ class MainActivity : Activity() {
                     ui.toggle("Música, pesquisa, hora e data", "Responde direto", prefs.answerLocked) { prefs.answerLocked = it },
                 )
                 addView(
+                    ui.toggle("Alarme e timer", "Marca e repete a hora. Para cancelar, é preciso desbloquear", prefs.clockLocked) {
+                        prefs.clockLocked = it
+                    },
+                )
+                addView(
                     ui.toggle("Marcar compromisso", "Confirma com você por voz", prefs.scheduleLocked) {
                         prefs.scheduleLocked = it
                     },
