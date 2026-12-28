@@ -611,7 +611,7 @@ class MainActivity : Activity() {
         val vault = KeyVault(context)
         addView(ui.heading("Pesquisa e perguntas", 18f))
         if (vault.has()) {
-            addView(ui.text("Ligada, com o Gemini. Se a sua chave não incluir a Pesquisa Google, ele responde com o que já sabe, sem fontes."))
+            addView(ui.text("Ligada, com o Gemini. Usa a Pesquisa Google se a sua chave permitir; senão, consulta a Wikipédia."))
             addView(ui.text(notice(), 14f, color = ui.skin.soft))
             addView(ui.button("Remover chave") {
                 vault.clear()
@@ -705,7 +705,7 @@ class MainActivity : Activity() {
         ui.dialog()
             .setTitle("Cuidado com dados de pacientes")
             .setMessage(
-                "Nas pesquisas, não cite nomes nem casos: as perguntas vão para o Google.\n\n" +
+                "Nas pesquisas, não cite nomes nem casos: as perguntas vão para o Google, e o tema pode ir para a Wikipédia.\n\n" +
                     "Na agenda, prefira iniciais ou só “Sessão”. O nome do compromisso aparece na tela e pode ser lido em voz alta." +
                     "\n\n$history Você pode mudar isso em Ajustes.",
             )
@@ -944,7 +944,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val NOTICE = "Só as perguntas de pesquisa vão para o Google, que pode guardá-las e usá-las para melhorar " +
-            "os produtos dele. Não pesquise dados pessoais. Agenda, histórico e música não são enviados."
+            "os produtos dele. O tema também pode ir para a Wikipédia. Não pesquise dados pessoais. Agenda, histórico e música não são enviados."
         val REQUIRED = Agenda.PERMISSIONS + Manifest.permission.RECORD_AUDIO
     }
 }

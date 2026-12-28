@@ -106,4 +106,51 @@ class ResearchTest {
             Research.available("""{"models":[${list.joinToString(",")}]}"""),
         )
     }
+
+    private val sky = Wikipedia.Article("Céu", "https://pt.wikipedia.org/wiki/C%C3%A9u", "O céu é...")
+    private val light = Wikipedia.Article("Luz", "https://pt.wikipedia.org/wiki/Luz", "A luz é...")
+
+    @Test
+    fun `le artigos da Wikipedia na ordem da busca`() {
+        val body = """{"query":{"pages":[
+            {"index":2,"title":"Luz","fullurl":"https://pt.wikipedia.org/wiki/Luz","extract":"A luz é..."},
+            {"index":3,"title":"Vazio","fullurl":"https://pt.wikipedia.org/wiki/Vazio","extract":""},
+            {"index":1,"title":"Céu","fullurl":"https://pt.wikipedia.org/wiki/C%C3%A9u","extract":"O céu é..."}]}}"""
+        assertEquals(listOf(sky, light), Wikipedia.parse(body))
+        assertEquals(emptyList<Wikipedia.Article>(), Wikipedia.parse("""{"batchcomplete":true}"""))
+    }
+
+    @Test
+    fun `tema da busca`() {
+        fun said(text: String) = JSONObject().put(
+            "candidates",
+            org.json.JSONArray().put(JSONObject("""{"content":{"parts":[{}]}}""").apply {
+                getJSONObject("content").getJSONArray("parts").getJSONObject(0).put("text", text)
+            }),
+        ).toString()
+        assertEquals("Dispersão de Rayleigh", Research.topic(said("\"Dispersão de Rayleigh.\"\n")))
+        assertNull(Research.topic(said("NADA")))
+        assertNull(Research.topic("""{"candidates":[]}"""))
+    }
+
+    @Test
+    fun `cita so os artigos usados`() {
+        val both = listOf(sky, light)
+        val cited = Research.cite(Research.Answer("O céu é azul. Quer ver?\n\nFONTES: 2"), both)
+        assertEquals("O céu é azul. Quer ver?", cited.text)
+        assertEquals(listOf(Research.Source("Wikipédia: Luz", light.url)), cited.sources)
+        assertEquals(2, Research.cite(Research.Answer("Oi.\n**FONTES:** 1, 2, 9"), both).sources.size)
+        val none = Research.cite(Research.Answer("Oi.\nFONTES: nenhuma"), both)
+        assertEquals(Research.Answer("Oi."), none)
+        assertEquals("Oi.", Research.cite(Research.Answer("Oi."), both).text)
+    }
+
+    @Test
+    fun `trechos vao junto da ultima fala`() {
+        val talk = listOf(Message(true, "a"), Message(false, "b"), Message(true, "c"))
+        val sent = JSONObject(Research.request(talk, today, false, listOf(sky))).getJSONArray("contents")
+        assertEquals(3, sent.length())
+        assertEquals(2, sent.getJSONObject(2).getJSONArray("parts").length())
+        assertTrue("artigo Céu" in sent.getJSONObject(2).toString())
+    }
 }
