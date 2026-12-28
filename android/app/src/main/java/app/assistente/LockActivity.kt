@@ -23,6 +23,7 @@ class LockActivity : Activity() {
     private lateinit var update: () -> Unit
     private lateinit var stage: StageView
     private var idleTicks = 0
+    private var askUnlock = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -105,6 +106,19 @@ class LockActivity : Activity() {
             }
         }
         update()
+        askUnlock = savedInstanceState == null && intent.getBooleanExtra(UNLOCK, false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        askUnlock = intent.getBooleanExtra(UNLOCK, false)
+    }
+
+    /** O Android só aceita o pedido de desbloqueio com a tela já à vista. */
+    override fun onResume() {
+        super.onResume()
+        if (askUnlock) unlock {}
+        askUnlock = false
     }
 
     private fun unlock(then: () -> Unit) {
@@ -131,13 +145,14 @@ class LockActivity : Activity() {
     }
 
     companion object {
+        private const val UNLOCK = "desbloquear"
         private const val TICK_MS = 200L
         private const val IDLE_TICKS = 12
         private const val READING_TICKS = 100
 
         /** Se o Android não deixar abrir a tela, a conversa continua só por voz. */
-        fun show(context: Context) {
-            val intent = Intent(context, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        fun show(context: Context, unlock: Boolean = false) {
+            val intent = Intent(context, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(UNLOCK, unlock)
             runCatching { context.startActivity(intent) }
                 .onFailure { Log.w("Assistente", "Tela de conversa não abriu", it) }
         }

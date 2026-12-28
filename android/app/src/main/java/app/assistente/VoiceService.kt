@@ -693,7 +693,15 @@ class VoiceService : Service() {
     }
 
     /** Só diz que deu certo depois de ouvir a música começar; aí não precisa dizer nada. */
-    private fun play(order: Command.Play) = say("Procurando ${order.song ?: order.query}${order.artist?.takeIf { order.song != null }?.let { ", de $it" }.orEmpty()}.", Status.Scene.TALK) {
+    private fun play(order: Command.Play) {
+        val name = (order.song ?: order.query) + order.artist?.takeIf { order.song != null }?.let { ", de $it" }.orEmpty()
+        // O Spotify só começa com a tela dele à vista: já pede a digital enquanto fala, para não perder tempo.
+        val unlock = locked() && music.spotifyVersion() != null && ClockControl.canOpenApps(this)
+        if (unlock) LockActivity.show(this, unlock = true)
+        say(if (unlock) "Desbloqueie e eu toco $name." else "Procurando $name.", Status.Scene.TALK) { search(order) }
+    }
+
+    private fun search(order: Command.Play) {
         audio.abandonAudioFocusRequest(focus)
         val others = transcriber.others.mapNotNull { CommandParser.parse(it) as? Command.Play }
         spotify.play(order, others) { result ->
@@ -708,7 +716,7 @@ class VoiceService : Service() {
                 }
                 SpotifySearch.Result.UNSURE ->
                     "Pedi ao Spotify. Para eu conferir se tocou, permita o controle de música em Ajustes, Rever permissões."
-                SpotifySearch.Result.LOCKED -> "O Spotify não começou com a tela bloqueada. Desbloqueie e peça de novo."
+                SpotifySearch.Result.LOCKED -> "O celular continuou bloqueado, então não toquei nada."
                 SpotifySearch.Result.NOT_ALLOWED -> NOT_ASSISTANT
                 SpotifySearch.Result.NOT_INSTALLED -> "Não consegui abrir o Spotify neste celular."
             }

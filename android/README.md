@@ -65,6 +65,7 @@ O controle usa os comandos de mídia do Android. A API do Spotify não é usada 
 O Spotify só toca sozinho quando recebe o endereço exato da música. Para descobrir o endereço, o app envia o nome da música e do
 artista a um catálogo público (Deezer ou iTunes) e ao [ListenBrainz](https://listenbrainz.org), e abre o endereço como um link.
 Sem endereço, abre a busca no Spotify para a pessoa tocar no resultado.
+Também só toca com a tela dele à vista: com o celular bloqueado, o app pede o desbloqueio e toca em seguida. Pausar, continuar e trocar de faixa não precisam.
 
 Os catálogos têm pouca música brasileira recente. Por isso o app também anota, só no aparelho, as músicas que tocam no Spotify (código,
 nome e artista) e liga o pedido que falhou à música que a pessoa escolheu. "Aprender músicas", em Ajustes, desliga e apaga.
