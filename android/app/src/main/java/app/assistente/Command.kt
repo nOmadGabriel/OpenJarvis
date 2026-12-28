@@ -6,6 +6,7 @@ import java.time.LocalDateTime
 sealed interface Command {
     data class Schedule(val draft: Draft) : Command
     data class Reschedule(val change: Change) : Command
+    data class Note(val order: NoteOrder) : Command
     /** [whole] inclui o que já passou no dia. */
     data class ReadDay(val date: LocalDate, val whole: Boolean = false) : Command
     data object NextAppointment : Command
@@ -111,7 +112,8 @@ object CommandParser {
     fun endsConversation(spoken: String) =
         enough.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
 
-    fun parse(spoken: String, now: LocalDateTime = LocalDateTime.now()): Command {
+    /** Sem [notes], "a lista de presidentes do Brasil" pode ser uma pesquisa. */
+    fun parse(spoken: String, now: LocalDateTime = LocalDateTime.now(), notes: Boolean = true): Command {
         // `folded` tem os mesmos índices de `text`, então a busca mantém os acentos originais.
         val text = spoken.map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
             .trim().replace(Regex(" +"), " ")
@@ -121,6 +123,7 @@ object CommandParser {
         val body = folded.substring(start, end)
 
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
+        if (notes) NoteParser.parse(spoken)?.let { return Command.Note(it) }
         VolumeParser.parse(spoken)?.let { return Command.Volume(it) }
         ClockParser.parse(spoken, now)?.let { return Command.Clock(it) }
         if (nextAppointment.matches(body)) return Command.NextAppointment

@@ -82,6 +82,16 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("readAgendaLocked", false)
         set(value) = prefs.edit().putBoolean("readAgendaLocked", value).apply()
 
+    /** Anota com a tela bloqueada. Abrir e apagar sempre pedem desbloqueio. */
+    var writeNotesLocked: Boolean
+        get() = prefs.getBoolean("writeNotesLocked", true)
+        set(value) = prefs.edit().putBoolean("writeNotesLocked", value).apply()
+
+    /** Lê as notas em voz alta com a tela bloqueada. */
+    var readNotesLocked: Boolean
+        get() = prefs.getBoolean("readNotesLocked", false)
+        set(value) = prefs.edit().putBoolean("readNotesLocked", value).apply()
+
     /** Agenda onde marcar; -1 usa a principal. */
     var calendarId: Long
         get() = prefs.getLong("calendarId", -1)

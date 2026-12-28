@@ -41,6 +41,7 @@ class VoiceService : Service() {
     private lateinit var music: MusicController
     private lateinit var spotify: SpotifySearch
     private lateinit var agenda: Agenda
+    private lateinit var notes: Notes
     private lateinit var clock: ClockControl
     private lateinit var transcriber: Transcriber
     private lateinit var speaker: Speaker
@@ -65,6 +66,7 @@ class VoiceService : Service() {
         music = MusicController(this)
         spotify = SpotifySearch(this, music)
         agenda = Agenda(this)
+        notes = Notes(this)
         clock = ClockControl(this)
         transcriber = Transcriber(this)
         wakeLock = getSystemService(PowerManager::class.java)
@@ -194,6 +196,7 @@ class VoiceService : Service() {
             remember(text, "Pediu para desbloquear")
             return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
         }
+        if (command is Command.Note) return note(command.order, text)
         if (command is Command.Schedule) return schedule(command.draft, text)
         if (command is Command.Reschedule) return reschedule(command.change, text)
         if (command != Command.Cancel) remember(text, summary(command))
@@ -217,7 +220,7 @@ class VoiceService : Service() {
             }
             Command.NextAppointment -> say(withAgenda(::nextAppointment))
             is Command.Search -> research(listOf(Research.Message(true, command.question)))
-            is Command.Schedule, is Command.Reschedule -> Unit
+            is Command.Schedule, is Command.Reschedule, is Command.Note -> Unit
             is Command.Clock -> askClock(command.order)
             is Command.Volume -> volume(command.order)
             is Command.OpenApp -> openApp(command.name)
@@ -234,7 +237,14 @@ class VoiceService : Service() {
             (command.order !is ClockOrder.StopAlarm && command.order != ClockOrder.StopTimer || clock.ringing())
         is Command.OpenApp, is Command.Reschedule -> false
         is Command.ReadDay, Command.NextAppointment -> prefs.readAgendaLocked
+        is Command.Note -> allowedLocked(command.order)
         else -> prefs.answerLocked
+    }
+
+    private fun allowedLocked(order: NoteOrder) = when (order) {
+        is NoteOrder.Write -> prefs.writeNotesLocked
+        is NoteOrder.Read -> prefs.readNotesLocked && !order.open
+        is NoteOrder.Open, is NoteOrder.Erase -> false
     }
 
     private fun remember(asked: String, did: String) {
@@ -296,6 +306,116 @@ class VoiceService : Service() {
         val next = agenda.between(now, now.plusDays(60)).filter { !it.allDay && it.start > now }.minByOrNull { it.start }
             ?: return "Nada marcado nos próximos 60 dias."
         return "${next.title}, ${Say.day(next.start.toLocalDate(), now.toLocalDate())}, ${Say.at(next.start.toLocalTime())}."
+    }
+
+    private fun note(order: NoteOrder, asked: String) {
+        runCatching {
+            when (order) {
+                is NoteOrder.Write -> write(order, asked)
+                is NoteOrder.Read -> read(order, asked)
+                is NoteOrder.Open -> {
+                    if (!openable()) return
+                    remember(asked, "Abriu o bloco de notas")
+                    say("Abrindo suas notas.", Status.Scene.TALK) { MainActivity.openNotes(this); finishTurn() }
+                }
+                is NoteOrder.Erase -> erase(order, asked)
+            }
+        }.onFailure(::notesFailed)
+    }
+
+    private fun notesFailed(error: Throwable) {
+        Log.e(TAG, "Falha no bloco de notas", error)
+        say("Não consegui usar o bloco de notas.", Status.Scene.TALK)
+    }
+
+    private fun write(order: NoteOrder.Write, asked: String) {
+        val text = order.text
+        if (text == null) {
+            remember(asked, "Anotou um ditado")
+            return dictate(order.list.orEmpty(), "Pode ditar. Quando acabar, diga pronto.")
+        }
+        val items = if (order.list == null) listOf(text) else NoteParser.items(text)
+        notes.add(order.list.orEmpty(), items)
+        remember(asked, "Anotou")
+        Status.update { copy(board = listOf(Notes.title(order.list.orEmpty())) + items.take(2)) }
+        val where = if (order.list == null) "" else " na lista ${order.list}"
+        say("Anotei$where: ${items.joinToString(", ").trimEnd('.')}.", Status.Scene.BOARD)
+    }
+
+    /** Cada fala vira um item, já gravado, até a pessoa dizer "pronto" ou se calar. */
+    private fun dictate(list: String, prompt: String, count: Int = 0, silent: Boolean = false): Unit = say(prompt, Status.Scene.TALK) {
+        hear { text, error ->
+            Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+            when {
+                locked() && !prefs.writeNotesLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                text == null && !silent -> dictate(list, "${Transcriber.explain(error)} Pode repetir.", count, silent = true)
+                text == null || NoteParser.endsDictation(text) ->
+                    say(if (count == 0) "Tudo bem, não anotei nada." else "Pronto. Anotei ${Notes.count(count)}.", Status.Scene.TALK)
+                else -> runCatching {
+                    val items = if (list.isEmpty()) listOfNotNull(NoteParser.tidy(text)) else NoteParser.items(text)
+                    notes.add(list, items)
+                    dictate(list, "Anotei. O que mais?", count + items.size)
+                }.onFailure(::notesFailed)
+            }
+        }
+    }
+
+    private fun read(order: NoteOrder.Read, asked: String) {
+        val list = order.list
+        val items = if (list == null) notes.all() else notes.list(list)
+        if (items.isEmpty() && list != null) {
+            // "A lista de presidentes do Brasil" não é uma lista da pessoa, e sim uma pergunta.
+            val other = CommandParser.parse(asked, notes = false)
+            if (other is Command.Search && (!locked() || prefs.answerLocked)) {
+                remember(asked, summary(other))
+                return research(listOf(Research.Message(true, other.question)))
+            }
+        }
+        remember(asked, "Leu o bloco de notas")
+        if (order.open && openable().not()) return
+        if (order.open) MainActivity.openNotes(this)
+        if (items.isEmpty()) {
+            val others = notes.lists().joinToString(", ") { it.replace(Regex("^d[aeo]s? "), "") }
+            val hint = if (list == null || others.isEmpty()) "" else " Suas listas são: $others."
+            return say(if (list == null) "Seu bloco de notas está vazio." else "Não há nada na lista $list.$hint", Status.Scene.TALK)
+        }
+        val text = Notes.describe(items)
+        Status.update { copy(answer = Research.Answer(text, fromAi = false)) }
+        say(text)
+    }
+
+    private fun erase(order: NoteOrder.Erase, asked: String) {
+        val scope = if (order.list == null) notes.all() else notes.list(order.list)
+        val where = if (order.list == null) "no bloco de notas" else "na lista ${order.list}"
+        if (scope.isEmpty()) return say("Não há nada $where.", Status.Scene.TALK)
+        if (order.all) {
+            val lists = if (order.list == null && scope.any { it.list.isNotEmpty() }) ", contando as listas" else ""
+            return confirmErase(scope, "Isso apaga ${Notes.count(scope.size)} $where$lists. Posso apagar?", asked)
+        }
+        if (order.last) return confirmErase(listOf(scope.maxBy { it.id }), "${scope.maxBy { it.id }.text.trimEnd('.')}. Posso apagar?", asked)
+        val said = order.text ?: return say("Diga qual. Por exemplo: apague a nota do leite.", Status.Scene.TALK)
+        val found = Notes.match(scope, said)
+        when (found.size) {
+            0 -> say("Não encontrei $said $where.", Status.Scene.TALK)
+            1 -> confirmErase(found, "${found[0].text.trimEnd('.')}. Posso apagar?", asked)
+            else -> say("Encontrei ${found.size} com $said: ${found.take(3).joinToString("; ") { it.text }}. Peça de novo, dizendo mais palavras.", Status.Scene.TALK)
+        }
+    }
+
+    private fun confirmErase(items: List<Notes.Item>, question: String, asked: String, again: Boolean = false): Unit = say(question, Status.Scene.TALK) {
+        hear { text, _ ->
+            Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+            when {
+                locked() -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                text != null && NoteParser.confirmsErase(text) == true -> runCatching {
+                    notes.remove(items)
+                    remember(asked, "Apagou ${Notes.count(items.size)} do bloco de notas")
+                    say("Pronto, apaguei.", Status.Scene.TALK)
+                }.onFailure(::notesFailed)
+                !again && (text == null || NoteParser.confirmsErase(text) == null) -> confirmErase(items, "Não entendi. $question", asked, again = true)
+                else -> say("Tudo bem, não apaguei.", Status.Scene.TALK)
+            }
+        }
     }
 
     private fun schedule(draft: Draft, asked: String) {
@@ -547,6 +667,7 @@ class VoiceService : Service() {
         Command.Name -> "Disse o próprio nome"
         Command.Cancel -> "Cancelou"
         is Command.ReadDay, Command.NextAppointment -> "Consultou a agenda"
+        is Command.Note -> "Usou o bloco de notas"
         is Command.Schedule -> "Marcou um compromisso"
         is Command.Reschedule -> "Mudou um compromisso"
         is Command.Search -> "Pesquisou na internet"

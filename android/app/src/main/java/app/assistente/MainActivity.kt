@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -52,7 +53,7 @@ import kotlin.math.roundToInt
 
 /** Telas do app: primeiro uso, Início, Hoje, Histórico, Ajustes e, dentro dele, Testes. */
 class MainActivity : Activity() {
-    private enum class Screen { SETUP, HOME, TODAY, HISTORY, SETTINGS, TESTS }
+    private enum class Screen { SETUP, HOME, TODAY, NOTES, HISTORY, SETTINGS, TESTS }
 
     private class Step(
         val title: String, val text: String, val button: String, val icon: Int,
@@ -121,7 +122,13 @@ class MainActivity : Activity() {
         )
         step = savedInstanceState?.getInt("step") ?: 0
         val saved = savedInstanceState?.getString("screen")?.let(Screen::valueOf)
-        show(saved ?: if (prefs.setupDone) Screen.HOME else Screen.SETUP)
+        val asked = Screen.NOTES.takeIf { savedInstanceState == null && prefs.setupDone && intent.getBooleanExtra(NOTES, false) }
+        show(saved ?: asked ?: if (prefs.setupDone) Screen.HOME else Screen.SETUP)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (prefs.setupDone && intent.getBooleanExtra(NOTES, false)) show(Screen.NOTES)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -165,6 +172,7 @@ class MainActivity : Activity() {
             Screen.SETUP -> setup()
             Screen.HOME -> home()
             Screen.TODAY -> today()
+            Screen.NOTES -> notes()
             Screen.HISTORY -> history()
             Screen.SETTINGS -> settings()
             Screen.TESTS -> tests()
@@ -207,6 +215,10 @@ class MainActivity : Activity() {
         background = ui.shape(ui.skin.bar, 34)
         setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         layoutParams = ui.wide().apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12)) }
+        // Cinco abas com letra grande não cabem: todas diminuem juntas até a mais longa caber.
+        val room = resources.displayMetrics.widthPixels / 5f - ui.dp(14)
+        val widest = ui.text("Histórico", 13f, 700).run { paint.measureText(text.toString()) }
+        val size = 13f * minOf(1f, room / widest)
         fun tab(target: Screen, label: String, icon: Int) {
             val on = screen == target || (screen == Screen.TESTS && target == Screen.SETTINGS)
             val ink = if (on) ui.skin.onAccent else ui.skin.text
@@ -221,13 +233,14 @@ class MainActivity : Activity() {
                     },
                     LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)),
                 )
-                addView(ui.centered(label, 13f, 700, ink).apply { maxLines = 1 })
+                addView(ui.centered(label, size, 700, ink).apply { maxLines = 1 })
                 setOnClickListener { show(target) }
             }
             addView(item, LinearLayout.LayoutParams(0, ui.dp(56), 1f))
         }
         tab(Screen.HOME, "Início", R.drawable.ic_home)
         tab(Screen.TODAY, "Hoje", R.drawable.ic_today)
+        tab(Screen.NOTES, "Notas", R.drawable.ic_notes)
         tab(Screen.HISTORY, "Histórico", R.drawable.ic_history)
         tab(Screen.SETTINGS, "Ajustes", R.drawable.ic_settings)
     }
@@ -494,6 +507,75 @@ class MainActivity : Activity() {
         )
     }
 
+    // Notas
+
+    private fun notes(): View {
+        val notes = Notes(this)
+        val items = notes.all()
+        val seen = Notes.version
+        update = { if (Notes.version != seen) show(Screen.NOTES) }
+        return page {
+            addView(titleRow("Notas", ui.button("Escrever", height = 44) { editNote("", null) }))
+            addView(ui.text("Diga “anote comprar leite” ou “leia minhas notas”. Ficam só neste celular e somem se o app for desinstalado.", color = ui.skin.soft))
+            if (items.isEmpty()) addView(ui.centered("Nada anotado ainda.", 18f), ui.wide().apply { topMargin = ui.dp(60) })
+            val groups = items.groupBy { it.list }.toSortedMap(compareBy({ it.isNotEmpty() }, { it }))
+            groups.forEach { (list, some) ->
+                addView(
+                    ui.paper(4).apply {
+                        addView(ui.heading(Notes.title(list), 20f, ui.skin.ink))
+                        some.forEach { item ->
+                            addView(
+                                ui.text(item.text, 17f, 500, ui.skin.ink).apply {
+                                    minimumHeight = ui.dp(48)
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    contentDescription = "${item.text}. Toque para mudar ou apagar"
+                                    setOnClickListener { editNote(list, item) }
+                                },
+                                ui.wide(),
+                            )
+                        }
+                        addView(
+                            ui.row(8).apply {
+                                addView(ui.button("Adicionar", height = 44) { editNote(list, null) }, LinearLayout.LayoutParams(0, -2, 1f))
+                                addView(ui.button("Enviar", height = 44) { sendNotes(list, some) }, LinearLayout.LayoutParams(0, -2, 1f))
+                            },
+                            ui.wide().apply { topMargin = ui.dp(8) },
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun editNote(list: String, item: Notes.Item?) {
+        val notes = Notes(this)
+        val input = field("O que anotar").apply {
+            setText(item?.text.orEmpty())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        val box = ui.column().apply {
+            setPadding(ui.dp(20), ui.dp(12), ui.dp(20), 0)
+            addView(input, ui.wide())
+        }
+        ui.dialog().setTitle(Notes.title(list)).setView(box)
+            .setPositiveButton("Salvar") { _, _ ->
+                val text = input.text.toString()
+                if (item == null) notes.add(list, listOf(text)) else notes.change(item.id, text)
+            }
+            .setNegativeButton("Cancelar", null)
+            .apply { if (item != null) setNeutralButton("Apagar") { _, _ -> notes.remove(listOf(item)) } }
+            .show()
+    }
+
+    /** Manda uma cópia para outro app, como o Google Keep, o Samsung Notes ou o WhatsApp. */
+    private fun sendNotes(list: String, items: List<Notes.Item>) = open(
+        Intent.createChooser(
+            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, Notes.title(list))
+                .putExtra(Intent.EXTRA_TEXT, items.joinToString("\n") { it.text }),
+            null,
+        ),
+    )
+
     // Histórico
 
     private fun history(): View {
@@ -563,6 +645,16 @@ class MainActivity : Activity() {
                 addView(
                     ui.toggle("Marcar compromisso", "Confirma com você por voz", prefs.scheduleLocked) {
                         prefs.scheduleLocked = it
+                    },
+                )
+                addView(
+                    ui.toggle("Anotar", "Escreve no bloco de notas. Para apagar, é preciso desbloquear", prefs.writeNotesLocked) {
+                        prefs.writeNotesLocked = it
+                    },
+                )
+                addView(
+                    ui.toggle("Ler as notas em voz alta", "Quem estiver perto pode ouvir", prefs.readNotesLocked) {
+                        prefs.readNotesLocked = it
                     },
                 )
                 addView(
@@ -1103,9 +1195,15 @@ class MainActivity : Activity() {
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
-    private companion object {
-        const val NOTICE = "Só as perguntas de pesquisa vão para o Google, que pode guardá-las e usá-las para melhorar " +
-            "os produtos dele. O tema também pode ir para a Wikipédia. Não pesquise dados pessoais. Agenda, histórico e música não são enviados."
-        val REQUIRED = Agenda.PERMISSIONS + Manifest.permission.RECORD_AUDIO
+    companion object {
+        private const val NOTES = "notas"
+
+        fun openNotes(context: Context) = context.startActivity(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(NOTES, true),
+        )
+
+        private const val NOTICE = "Só as perguntas de pesquisa vão para o Google, que pode guardá-las e usá-las para melhorar " +
+            "os produtos dele. O tema também pode ir para a Wikipédia. Não pesquise dados pessoais. Agenda, notas, histórico e música não são enviados."
+        private val REQUIRED = Agenda.PERMISSIONS + Manifest.permission.RECORD_AUDIO
     }
 }
