@@ -27,6 +27,7 @@ import android.service.voice.VoiceInteractionService
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -56,7 +57,7 @@ import kotlin.math.roundToInt
 
 /** Telas do app: primeiro uso, Início, Hoje, Histórico, Ajustes e, dentro dele, Testes. */
 class MainActivity : Activity() {
-    private enum class Screen { SETUP, HOME, TODAY, NOTES, HISTORY, SETTINGS, TESTS }
+    private enum class Screen { SETUP, HOME, TODAY, NOTES, NOTE, HISTORY, SETTINGS, TESTS }
 
     private class Step(
         val title: String, val text: String, val button: String, val icon: Int,
@@ -77,6 +78,12 @@ class MainActivity : Activity() {
     private lateinit var steps: List<Step>
     private var screen = Screen.HOME
     private var step = 0
+
+    /** A nota aberta; nula enquanto uma nova não tem nada escrito. */
+    private var noteId: Long? = null
+
+    /** Grava o que está sendo escrito na nota aberta. */
+    private var keepNote: () -> Unit = {}
     private var update: () -> Unit = {}
     private var stage: StageView? = null
     private var paper: () -> View = { window.decorView }
@@ -125,20 +132,33 @@ class MainActivity : Activity() {
             ) { open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
         )
         step = savedInstanceState?.getInt("step") ?: 0
+        noteId = savedInstanceState?.getLong("note", 0)?.takeIf { it != 0L }
         val saved = savedInstanceState?.getString("screen")?.let(Screen::valueOf)
-        val asked = Screen.NOTES.takeIf { savedInstanceState == null && prefs.setupDone && intent.getBooleanExtra(NOTES, false) }
+        val asked = if (savedInstanceState == null) asked(intent) else null
         show(saved ?: asked ?: if (prefs.setupDone) Screen.HOME else Screen.SETUP)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (prefs.setupDone && intent.getBooleanExtra(NOTES, false)) show(Screen.NOTES)
+        asked(intent)?.let(::show)
+    }
+
+    /** A tela que o pedido por voz quer abrir. */
+    private fun asked(intent: Intent): Screen? {
+        if (!prefs.setupDone || !intent.getBooleanExtra(NOTES, false)) return null
+        val note = Notes(this).get(intent.getLongExtra(NOTE, 0)) ?: return Screen.NOTES
+        // Grava a que estava aberta antes de trocar.
+        keepNote()
+        keepNote = {}
+        noteId = note.id
+        return Screen.NOTE
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("screen", screen.name)
         outState.putInt("step", step)
+        noteId?.let { outState.putLong("note", it) }
     }
 
     override fun onResume() {
@@ -147,6 +167,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        keepNote()
         main.removeCallbacks(tick)
         speaker?.shutdown()
         speaker = null
@@ -168,6 +189,8 @@ class MainActivity : Activity() {
     }
 
     private fun show(next: Screen) {
+        keepNote()
+        keepNote = {}
         screen = next
         update = {}
         ui = Ui(this, prefs)
@@ -177,6 +200,7 @@ class MainActivity : Activity() {
             Screen.HOME -> home()
             Screen.TODAY -> today()
             Screen.NOTES -> notes()
+            Screen.NOTE -> note()
             Screen.HISTORY -> history()
             Screen.SETTINGS -> settings()
             Screen.TESTS -> tests()
@@ -208,6 +232,7 @@ class MainActivity : Activity() {
         val target = when (screen) {
             Screen.HOME, Screen.SETUP -> return
             Screen.TESTS -> Screen.SETTINGS
+            Screen.NOTE -> Screen.NOTES
             else -> Screen.HOME
         }
         backCallback = OnBackInvokedCallback { show(target) }.also {
@@ -224,7 +249,7 @@ class MainActivity : Activity() {
         val widest = ui.text("Histórico", 13f, 700).run { paint.measureText(text.toString()) }
         val size = 13f * minOf(1f, room / widest)
         fun tab(target: Screen, label: String, icon: Int) {
-            val on = screen == target || (screen == Screen.TESTS && target == Screen.SETTINGS)
+            val on = screen == target || (screen == Screen.TESTS && target == Screen.SETTINGS) || (screen == Screen.NOTE && target == Screen.NOTES)
             val ink = if (on) ui.skin.onAccent else ui.skin.text
             val item = ui.column(2).apply {
                 gravity = Gravity.CENTER
@@ -514,44 +539,137 @@ class MainActivity : Activity() {
     // Notas
 
     private fun notes(): View {
-        val notes = Notes(this)
-        val items = notes.all()
+        val all = Notes(this).all()
         val seen = Notes.version to Recitals.version
         val times = Recitals(this).all().sortedBy { it.next }
         update = { if (Notes.version to Recitals.version != seen) show(Screen.NOTES) }
         return page {
-            addView(titleRow("Notas", ui.button("Escrever", height = 44) { editNote("", null) }))
-            addView(ui.text("Diga “anote comprar leite” ou “leia minhas notas”. Ficam só neste celular e somem se o app for desinstalado.", color = ui.skin.soft))
-            if (items.isEmpty()) addView(ui.centered("Nada anotado ainda.", 18f), ui.wide().apply { topMargin = ui.dp(60) })
+            addView(titleRow("Notas", ui.button("Nova nota", height = 44) { openNote(null) }))
+            if (all.isEmpty()) {
+                addView(ui.centered("Nenhuma nota ainda.", 18f), ui.wide().apply { topMargin = ui.dp(60) })
+                addView(ui.centered("Toque em Nova nota ou diga “crie uma nota chamada viagem”.", color = ui.skin.soft))
+            }
             if (times.isNotEmpty()) addView(timesCard(times))
-            val groups = items.groupBy { it.list }.toSortedMap(compareBy({ it.isNotEmpty() }, { it }))
-            groups.forEach { (list, some) ->
+            all.forEach { note ->
                 addView(
                     ui.paper(4).apply {
-                        addView(ui.heading(Notes.title(list), 20f, ui.skin.ink))
-                        some.forEach { item ->
+                        if (note.title.isNotEmpty()) addView(ui.heading(note.title, 20f, ui.skin.ink))
+                        if (note.lines.isNotEmpty()) {
                             addView(
-                                ui.text(item.text, 17f, 500, ui.skin.ink).apply {
-                                    minimumHeight = ui.dp(48)
-                                    gravity = Gravity.CENTER_VERTICAL
-                                    contentDescription = "${item.text}. Toque para mudar ou apagar"
-                                    setOnClickListener { editNote(list, item) }
+                                ui.text(note.lines.joinToString("\n"), 16f, 500, ui.skin.ink).apply {
+                                    maxLines = 4
+                                    ellipsize = TextUtils.TruncateAt.END
                                 },
-                                ui.wide(),
                             )
                         }
-                        addView(
-                            ui.row(8).apply {
-                                addView(ui.button("Adicionar", height = 44) { editNote(list, null) }, LinearLayout.LayoutParams(0, -2, 1f))
-                                addView(ui.button("Enviar", height = 44) { sendNotes(list, some) }, LinearLayout.LayoutParams(0, -2, 1f))
-                            },
-                            ui.wide().apply { topMargin = ui.dp(8) },
-                        )
-                        addView(ui.button("Marcar hora para ler", height = 44) { pickTime(list) }, ui.wide().apply { topMargin = ui.dp(8) })
+                        val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(note.changed), ZoneId.systemDefault())
+                        addView(ui.text(at.format(DateTimeFormatter.ofPattern("d/M/yyyy, H:mm")), 13f, color = ui.skin.ink).apply { alpha = 0.7f })
+                        isFocusable = true
+                        setOnClickListener { openNote(note.id) }
                     },
+                    ui.wide(),
                 )
             }
+            if (all.isNotEmpty()) addView(ui.text("Ficam só neste celular e somem se o app for desinstalado.", color = ui.skin.soft))
         }
+    }
+
+    private fun openNote(id: Long?) {
+        noteId = id
+        show(Screen.NOTE)
+    }
+
+    /** Título e corpo, gravados sozinhos enquanto a pessoa escreve. */
+    private fun note(): View {
+        val notes = Notes(this)
+        val old = noteId?.let(notes::get)
+        if (old == null) noteId = null
+        val title = writing("Título", 22f, 800).apply {
+            setText(old?.title.orEmpty())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        val body = writing("Escreva aqui", 17f, 500).apply {
+            setText(old?.body.orEmpty())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            isSingleLine = false
+            minLines = 10
+            gravity = Gravity.TOP
+        }
+        var kept = title.text.toString() to body.text.toString()
+        var seen = Notes.version to Recitals.version
+        var ticks = 0
+        fun now() = title.text.toString() to body.text.toString()
+        keepNote = {
+            val (head, text) = now()
+            if (kept != now() && (noteId != null || head.isNotBlank() || text.isNotBlank())) {
+                if (head.isBlank() && text.isBlank()) {
+                    notes.remove(listOfNotNull(noteId?.let(notes::get)))
+                    noteId = null
+                    RecitalReceiver.check(this)
+                } else {
+                    noteId = notes.put(head, text, noteId).id
+                }
+                kept = now()
+                seen = Notes.version to Recitals.version
+            }
+        }
+        update = {
+            // Um segundo de cada vez, para não gravar a cada letra.
+            if (++ticks % 4 == 0) keepNote()
+            if (Notes.version to Recitals.version != seen && kept == now()) {
+                show(if (noteId != null && notes.get(noteId!!) == null) Screen.NOTES else Screen.NOTE)
+            }
+        }
+        return page {
+            addView(titleRow("Nota", ui.button("Pronto", height = 44) { show(Screen.NOTES) }))
+            addView(
+                ui.paper(4).apply {
+                    addView(title, ui.wide())
+                    addView(body, ui.wide())
+                },
+                ui.wide(),
+            )
+            val times = Recitals(this@MainActivity).all().filter { noteId != null && it.note == noteId }
+            if (times.isNotEmpty()) addView(timesCard(times))
+            addView(
+                ui.row(8).apply {
+                    addView(ui.button("Enviar", height = 44) { saved(notes)?.let(::sendNote) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ui.button("Apagar", height = 44) { eraseNote(notes) }, LinearLayout.LayoutParams(0, -2, 1f))
+                },
+                ui.wide(),
+            )
+            addView(ui.button("Marcar hora para ler", height = 44) { saved(notes)?.let { pickTime(it.id) } }, ui.wide())
+        }
+    }
+
+    /** Campo sem moldura, que parece escrito no papel. */
+    private fun writing(label: String, size: Float, weight: Int) = EditText(this).apply {
+        hint = label
+        textSize = size
+        typeface = ui.font(weight)
+        setTextColor(ui.skin.ink)
+        setHintTextColor(ui.skin.ink and 0x00ffffff or (0x80 shl 24))
+        background = null
+        setPadding(0, ui.dp(8), 0, ui.dp(8))
+    }
+
+    private fun saved(notes: Notes): Note? {
+        keepNote()
+        return noteId?.let(notes::get) ?: null.also { toast("Escreva algo primeiro") }
+    }
+
+    private fun eraseNote(notes: Notes) {
+        keepNote()
+        val note = noteId?.let(notes::get) ?: return show(Screen.NOTES)
+        ui.dialog().setMessage("Apagar esta nota?")
+            .setPositiveButton("Apagar") { _, _ ->
+                keepNote = {}
+                notes.remove(listOf(note))
+                RecitalReceiver.check(this)
+                show(Screen.NOTES)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun timesCard(times: List<Recital>) = ui.paper(4).apply {
@@ -559,13 +677,13 @@ class MainActivity : Activity() {
         addView(ui.text("Lê em voz alta mesmo com a tela bloqueada e no silencioso. Usa o volume do alarme.", color = ui.skin.ink))
         times.forEach { one ->
             addView(
-                ui.text("${one.title()}: ${one.repeats()}", 17f, 500, ui.skin.ink).apply {
+                ui.text("${one.title(Notes(this@MainActivity))}: ${one.repeats()}", 17f, 500, ui.skin.ink).apply {
                     minimumHeight = ui.dp(48)
                     gravity = Gravity.CENTER_VERTICAL
                     contentDescription = "$text. Toque para mudar ou apagar"
                     setOnClickListener {
-                        ui.dialog().setTitle(one.title()).setMessage("Lê ${one.repeats()}.")
-                            .setPositiveButton("Mudar") { _, _ -> pickTime(one.list, one) }
+                        ui.dialog().setTitle(one.title(Notes(this@MainActivity))).setMessage("Lê ${one.repeats()}.")
+                            .setPositiveButton("Mudar") { _, _ -> pickTime(one.note, one) }
                             .setNegativeButton("Fechar", null)
                             .setNeutralButton("Apagar") { _, _ -> changeTimes { it.remove(listOf(one)) } }
                             .show()
@@ -582,13 +700,13 @@ class MainActivity : Activity() {
     }
 
     /** Escolhe a hora e depois os dias. */
-    private fun pickTime(list: String?, old: Recital? = null) {
+    private fun pickTime(note: Long?, old: Recital? = null) {
         val at = old?.time ?: LocalTime.of(8, 0)
         val theme = if (ui.skin.light) android.R.style.Theme_Material_Light_Dialog_Alert else 0
-        TimePickerDialog(this, theme, { _, hour, minute -> pickDays(list, LocalTime.of(hour, minute), old) }, at.hour, at.minute, true).show()
+        TimePickerDialog(this, theme, { _, hour, minute -> pickDays(note, LocalTime.of(hour, minute), old) }, at.hour, at.minute, true).show()
     }
 
-    private fun pickDays(list: String?, time: LocalTime, old: Recital?) {
+    private fun pickDays(note: Long?, time: LocalTime, old: Recital?) {
         val names = arrayOf("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo")
         val chosen = BooleanArray(7) { old == null || DayOfWeek.of(it + 1) in old.days }
         ui.dialog().setTitle("Que dias, ${Say.at(time)}? Sem nenhum, lê uma vez só")
@@ -596,38 +714,18 @@ class MainActivity : Activity() {
             .setPositiveButton("Salvar") { _, _ ->
                 changeTimes { times ->
                     old?.let { times.remove(listOf(it)) }
-                    times.add(list, time, DayOfWeek.entries.filter { chosen[it.ordinal] }.toSet(), null, LocalDateTime.now())
+                    times.add(note, time, DayOfWeek.entries.filter { chosen[it.ordinal] }.toSet(), null, LocalDateTime.now())
                 }
             }
             .setNegativeButton("Cancelar", null)
             .show()
     }
 
-    private fun editNote(list: String, item: Notes.Item?) {
-        val notes = Notes(this)
-        val input = field("O que anotar").apply {
-            setText(item?.text.orEmpty())
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        }
-        val box = ui.column().apply {
-            setPadding(ui.dp(20), ui.dp(12), ui.dp(20), 0)
-            addView(input, ui.wide())
-        }
-        ui.dialog().setTitle(Notes.title(list)).setView(box)
-            .setPositiveButton("Salvar") { _, _ ->
-                val text = input.text.toString()
-                if (item == null) notes.add(list, listOf(text)) else notes.change(item.id, text)
-            }
-            .setNegativeButton("Cancelar", null)
-            .apply { if (item != null) setNeutralButton("Apagar") { _, _ -> notes.remove(listOf(item)) } }
-            .show()
-    }
-
     /** Manda uma cópia para outro app, como o Google Keep, o Samsung Notes ou o WhatsApp. */
-    private fun sendNotes(list: String, items: List<Notes.Item>) = open(
+    private fun sendNote(note: Note) = open(
         Intent.createChooser(
-            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, Notes.title(list))
-                .putExtra(Intent.EXTRA_TEXT, items.joinToString("\n") { it.text }),
+            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, note.name)
+                .putExtra(Intent.EXTRA_TEXT, listOf(note.title, note.body).filter { it.isNotEmpty() }.joinToString("\n")),
             null,
         ),
     )
@@ -1253,11 +1351,12 @@ class MainActivity : Activity() {
 
     companion object {
         private const val NOTES = "notas"
+        private const val NOTE = "nota"
 
-        fun notesIntent(context: Context): Intent =
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(NOTES, true)
+        fun notesIntent(context: Context, note: Long? = null): Intent =
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(NOTES, true).putExtra(NOTE, note ?: 0L)
 
-        fun openNotes(context: Context) = context.startActivity(notesIntent(context))
+        fun openNotes(context: Context, note: Long? = null) = context.startActivity(notesIntent(context, note))
 
         private const val NOTICE = "Só as perguntas de pesquisa vão para o Google, que pode guardá-las e usá-las para melhorar " +
             "os produtos dele. O tema também pode ir para a Wikipédia. Não pesquise dados pessoais. Agenda, notas, histórico e música não são enviados."

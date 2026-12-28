@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.13, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.14, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -15,8 +15,9 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Remarca e desmarca compromissos ("remarque o dentista para sexta às 16h", "adie a reunião em uma hora", "cancele o dentista"),
   só com o celular desbloqueado e depois de um "sim". Se o compromisso se repete, remarca só o dia pedido e
   pergunta se é para desmarcar só um ou todos os seguintes.
-- Tem um bloco de notas próprio: escreve o que a pessoa dita ("anote comprar leite", "leite e ovos na lista de compras"), lê em voz alta
-  ("leia minhas notas") e envia uma cópia para outro app. O Android não deixa ler o Google Keep nem o Samsung Notes.
+- Tem um bloco de notas próprio, com notas independentes de título e corpo: cria ("crie uma nota chamada viagem"), continua
+  ("anote levar passaporte na nota viagem"), lê ("leia a nota viagem"), apaga e envia uma cópia para outro app. O Android não deixa
+  ler o Google Keep nem o Samsung Notes.
 - Lê as notas sozinho na hora marcada ("leia minhas notas todo dia às 8h"), com a tela bloqueada e no silencioso, pelo som do
   despertador. No Não perturbe ou em ligação, só deixa um aviso.
 - Usa o relógio do celular: marca alarmes ("me acorde amanhã às 6h30", "alarme de segunda a sexta às 7h"), inicia timers, diz qual

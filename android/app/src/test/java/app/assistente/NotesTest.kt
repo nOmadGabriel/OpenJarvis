@@ -4,79 +4,118 @@ import app.assistente.NoteOrder.Erase
 import app.assistente.NoteOrder.Open
 import app.assistente.NoteOrder.Read
 import app.assistente.NoteOrder.Write
+import app.assistente.NoteParser.LAST
 import java.io.File
+import java.nio.file.Files
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotesTest {
-    private val now = LocalDateTime.of(2026, 12, 27, 10, 0)
+    private val now = LocalDateTime.of(2026, 12, 28, 10, 0)
 
-    private fun check(phrase: String, expected: NoteOrder?) =
-        assertEquals(phrase, expected, (CommandParser.parse(phrase, now) as? Command.Note)?.order)
+    private fun check(phrase: String, expected: NoteOrder?, vararg titles: String) =
+        assertEquals(phrase, expected, (CommandParser.parse(phrase, now, titles = titles.toList()) as? Command.Note)?.order)
 
     @Test
-    fun `escrever`() {
+    fun `nota rapida, so com texto`() {
         check("Anote comprar leite", Write(text = "Comprar leite"))
         check("Jarvis, por favor, anota aí: ligar para o João amanhã.", Write(text = "Ligar para o João amanhã"))
         check("Anote que o portão é 45-12, bloco B", Write(text = "O portão é 45-12, bloco B"))
         check("Escreva no bloco de notas: trocar o óleo do carro", Write(text = "Trocar o óleo do carro"))
-        check("anote no bloco de notas que a senha do wifi é gato123", Write(text = "A senha do wifi é gato123"))
         check("Anote pagar R$ 45,90 na padaria no meu bloco de notas", Write(text = "Pagar R$ 45,90 na padaria"))
-        check("Crie uma nota: ideias para o presente", Write(text = "Ideias para o presente"))
-        check("nova nota comprar pilhas", Write(text = "Comprar pilhas"))
         check("Abra o bloco de notas e escreva comprar leite", Write(text = "Comprar leite"))
-        check("pode anotar uma coisa", Write())
-        check("registre a leitura do hidrômetro 1234", Write(text = "A leitura do hidrômetro 1234"))
+        check("Crie uma nota: ideias para o presente", Write(text = "Ideias para o presente", new = true))
+        check("nova nota comprar pilhas", Write(text = "Comprar pilhas", new = true))
+        check("anote pagar a nota fiscal do carro", Write(text = "Pagar a nota fiscal do carro"))
+        check("anote que o número está na nota fiscal", Write(text = "O número está na nota fiscal"))
+    }
+
+    @Test
+    fun `nota com titulo`() {
+        check("Crie uma nota chamada Viagem", Write("Viagem", new = true))
+        check("crie uma nota com o título Viagem para Salvador", Write("Viagem para Salvador", new = true))
+        check("faça uma nova nota sobre o aniversário da Ana", Write("Aniversário da Ana", new = true))
+        check("Crie uma nota chamada Viagem: levar passaporte", Write("Viagem", "Levar passaporte", new = true))
+        check("crie uma nota chamada viagem dizendo levar passaporte", Write("Viagem", "Levar passaporte", new = true))
+        check("crie uma nota com título Viagem e texto levar passaporte, e meias", Write("Viagem", "Levar passaporte, e meias", new = true))
+        check("crie uma lista de compras", Write("Lista de compras", new = true))
+        check("crie uma lista de compras com leite e ovos", Write("Lista de compras", "Leite e ovos", new = true))
+        assertEquals("Viagem", NoteParser.title("viagem"))
+        assertEquals("Viagem de férias", NoteParser.title("o título é viagem de férias."))
+        listOf("sem título", "não precisa", "não", "pode ser sem título").forEach { assertEquals(it, "", NoteParser.title(it)) }
+        assertEquals(null, NoteParser.title("cancela"))
+        assertEquals("Não esquecer", NoteParser.title("não esquecer"))
+    }
+
+    @Test
+    fun `continuar uma nota`() {
+        check("Anote levar passaporte na nota Viagem", Write("Viagem", "Levar passaporte"))
+        check("adicione protetor solar na nota chamada viagem", Write("Viagem", "Protetor solar"))
+        check("acrescente comprar pilhas na última nota", Write(LAST, "Comprar pilhas"))
+        check("anote na nota viagem: levar passaporte", Write("Viagem", "Levar passaporte"))
+        check("anote na nota viagem para salvador levar passaporte", Write("Viagem para salvador", "Levar passaporte"), "Viagem para Salvador", "Viagem")
+        check("anote na nota viagem que o hotel é o Mar Azul", Write("Viagem", "O hotel é o Mar Azul"))
+        check("escreva na nota viagem", Write("Viagem"))
+        check("anote na nota viagem levar passaporte", Write("Viagem", "Levar passaporte"))
+        check("Anote leite, ovos e pão na lista de compras", Write("Lista de compras", "Leite, ovos e pão"))
+        check("coloque arroz na minha lista do mercado", Write("Lista do mercado", "Arroz"))
+        check("adiciona café à lista de compras", Write("Lista de compras", "Café"))
+        check("anote na lista de compras leite e ovos", Write("Lista de compras", "Leite e ovos"))
+        check("anote na lista de compras leite", Write("Lista de compras", "Leite"))
+        check("anote na lista de compras", Write("Lista de compras"))
+        assertEquals(listOf("Leite", "Ovos", "Pão"), NoteParser.items("leite, ovos, e pão."))
     }
 
     @Test
     fun `ditar`() {
-        listOf("anote", "Anote aí", "quero ditar uma nota", "crie uma nota", "abra o bloco de notas e escreva", "escreva o que eu ditar",
-            "Abra o bloco de notas e escreva o que eu ditar", "escreva no bloco de notas", "escreva no bloco de notas o que eu ditar", "nova anotação",
+        listOf("anote", "Anote aí", "abra o bloco de notas e escreva", "escreva o que eu ditar", "Abra o bloco de notas e escreva o que eu ditar",
+            "escreva no bloco de notas", "escreva no bloco de notas o que eu ditar", "quero ditar uma nota", "pode anotar uma coisa",
         ).forEach { check(it, Write()) }
-        check("crie uma lista de compras", Write("de compras"))
-        check("anote na lista de compras", Write("de compras"))
+        listOf("crie uma nota", "nova anotação", "criar uma nova nota", "faça uma nota").forEach { check(it, Write(new = true)) }
         listOf("pronto", "Só isso.", "é só", "terminei", "não", "pode parar", "chega", "acabou, obrigado").forEach { assertTrue(it, NoteParser.endsDictation(it)) }
-        listOf("pronto socorro às 10", "comprar pão", "fim de semana na praia", "não esquecer o guarda-chuva", "só leite desnatado").forEach { assertTrue(it, !NoteParser.endsDictation(it)) }
-    }
-
-    @Test
-    fun `listas`() {
-        check("Anote leite, ovos e pão na lista de compras", Write("de compras", "Leite, ovos e pão"))
-        check("coloque arroz na minha lista do mercado", Write("do mercado", "Arroz"))
-        check("adiciona café à lista de compras", Write("de compras", "Café"))
-        check("anote na lista de compras leite e ovos", Write("de compras", "Leite e ovos"))
-        assertEquals(listOf("Leite", "Ovos", "Pão"), NoteParser.items("Leite, ovos e pão"))
-        assertEquals(listOf("Leite", "Ovos", "Pão"), NoteParser.items("leite, ovos, e pão."))
+        listOf("pronto socorro às 10", "comprar pão", "fim de semana na praia", "não esquecer o guarda-chuva").forEach { assertFalse(it, NoteParser.endsDictation(it)) }
     }
 
     @Test
     fun `ler e abrir`() {
         listOf("Leia minhas notas", "leia o bloco de notas", "recite os itens registrados", "o que eu anotei", "o que tem no bloco de notas", "minhas anotações",
-            "Quais são as minhas notas?", "me fale o que está escrito no bloco de notas", "leia todas as notas", "leia tudo o que eu anotei",
+            "me fale o que está escrito no bloco de notas", "leia todas as notas", "leia tudo o que eu anotei",
         ).forEach { check(it, Read()) }
-        check("leia a lista de compras", Read("de compras"))
-        check("O que tem na lista do mercado?", Read("do mercado"))
-        check("lista de compras", Read("de compras"))
+        listOf("Quais são as minhas notas?", "quais notas eu tenho", "liste minhas notas", "quais são os títulos das minhas notas", "quantas notas eu tenho").forEach { check(it, NoteOrder.Titles) }
+        check("Leia a nota Viagem", Read("Viagem"))
+        check("leia a nota da viagem para Salvador", Read("Viagem para Salvador"))
+        check("leia a nota Viagem em voz alta", Read("Viagem"))
+        check("leia a nota Reunião das 10h", Read("Reunião das 10h"), "Reunião das 10h")
+        check("o que está escrito na nota viagem", Read("Viagem"))
+        check("leia a última nota", Read(LAST))
+        check("leia a nota", Read(LAST))
+        check("leia a lista de compras", Read("Lista de compras"))
+        check("O que tem na lista do mercado?", Read("Lista do mercado"))
+        check("lista de compras", Read("Lista de compras"))
         listOf("Abra o bloco de notas e recite os itens registrados", "abra o bloco de notas e leia para mim", "abra minhas notas e leia tudo").forEach { check(it, Read(open = true)) }
-        check("abra a lista de compras e leia os itens", Read("de compras", open = true))
+        check("abra a nota viagem e leia para mim", Read("Viagem", open = true))
+        check("abra a lista de compras e leia os itens", Read("Lista de compras", open = true))
         check("Abra o bloco de notas", Open())
-        check("abra a lista de compras", Open("de compras"))
+        check("abra a nota Viagem", Open("Viagem"))
+        check("abra a lista de compras", Open("Lista de compras"))
     }
 
     @Test
     fun `apagar`() {
-        check("apague a última nota", Erase(last = true))
-        check("apague a nota do leite", Erase(text = "Leite"))
-        check("tire o leite da lista de compras", Erase("de compras", "Leite"))
-        check("risca ovos da lista de compras", Erase("de compras", "Ovos"))
-        check("apague o último item da lista de compras", Erase("de compras", last = true))
-        check("limpe a lista de compras", Erase("de compras", all = true))
-        check("apague todas as notas", Erase(all = true))
-        check("apague tudo do bloco de notas", Erase(all = true))
-        check("limpe o bloco de notas", Erase(all = true))
+        check("apague a última nota", Erase(LAST))
+        check("apague a nota viagem", Erase("Viagem"))
+        check("apague a nota do leite", Erase("Leite"))
+        check("apague a lista de compras", Erase("Lista de compras"))
+        check("tire o leite da lista de compras", Erase("Lista de compras", "Leite"))
+        check("apague protetor solar da nota viagem", Erase("Viagem", "Protetor solar"))
+        check("apague o último item da lista de compras", Erase("Lista de compras", last = true))
+        check("limpe a lista de compras", Erase("Lista de compras", clear = true))
+        check("limpe a nota viagem", Erase("Viagem", clear = true))
+        check("apague tudo da nota viagem", Erase("Viagem", clear = true))
+        listOf("apague todas as notas", "apague tudo do bloco de notas", "limpe o bloco de notas").forEach { check(it, Erase(all = true)) }
         check("apague a nota", Erase())
         assertEquals(true, NoteParser.confirmsErase("pode apagar"))
         listOf("não", "não apaga", "pode deixar", "cancela").forEach { assertEquals(it, false, NoteParser.confirmsErase(it)) }
@@ -88,31 +127,55 @@ class NotesTest {
         listOf("anote na agenda dentista amanhã às 10h", "me lembre de comprar leite amanhã às 10h", "marque dentista na quinta às 15h", "coloca Tempo Perdido",
             "coloca a música Anotações", "toca minha lista de reprodução", "apaga o alarme das 7", "tira o dentista da agenda", "cancela o dentista", "abra o WhatsApp",
             "me conte sobre o bloco econômico europeu", "leia minha agenda", "notícias de hoje", "o que eu tenho hoje", "apague o compromisso de amanhã", "escreva uma mensagem para a Ana",
-            "aumenta o volume", "qual é a nota do filme Matrix",
+            "aumenta o volume", "qual é a nota do filme Matrix", "crie um alarme para as 7", "apague a luz",
         ).forEach { check(it, null) }
         assertTrue(CommandParser.parse("me mostre a lista de presidentes do Brasil", now, notes = false).let { it is Command.Unknown || it is Command.Search })
     }
 
     @Test
-    fun `guarda, muda e apaga`() {
-        val file = File.createTempFile("notas", ".tsv").apply { delete() }
+    fun `guarda titulo e corpo`() {
+        val file = File.createTempFile("blocos", ".tsv").apply { delete() }
         val notes = Notes(file)
-        notes.add("", listOf("Trocar o óleo", "tab\te\nlinha", " "))
-        notes.add("do mercado", listOf("Leite", "Ovos"))
-        notes.add("de mercado", listOf("Pão de leite"))
-        assertEquals(listOf("Trocar o óleo", "tab e linha"), notes.list("").map { it.text })
-        assertEquals(listOf("Leite", "Ovos", "Pão de leite"), Notes(file).list("mercado").map { it.text })
-        assertEquals(listOf("do mercado"), notes.lists())
-        assertEquals(5, notes.all().map { it.id }.toSet().size)
-        assertEquals("2 anotações:\nTrocar o óleo.\ntab e linha.\nLista do mercado, 3 itens:\nLeite.\nOvos.\nPão de leite.", Notes.describe(notes.all()))
-        assertEquals(listOf("Leite"), Notes.match(notes.all(), "leite").map { it.text })
-        assertEquals(listOf("Trocar o óleo"), Notes.match(notes.all(), "óleo").map { it.text })
-        assertEquals(0, Notes.match(notes.all(), "de").size)
-        notes.change(notes.list("")[0].id, "Trocar o pneu")
-        notes.remove(notes.list("do mercado").take(2))
-        assertEquals(listOf("Trocar o pneu", "tab e linha", "Pão de leite"), notes.all().map { it.text })
+        val trip = notes.put("Viagem para Salvador", "Passaporte\n\n  C:\\novo\ttab")
+        val list = notes.put("Lista de compras", "Leite\nPão de leite")
+        val loose = notes.put("", "Trocar o óleo")
+        assertEquals("Passaporte\n\n  C:\\novo\ttab", Notes(file).get(trip.id)!!.body)
+        assertEquals(listOf(loose.id, list.id, trip.id), notes.all().map { it.id })
+        assertEquals(trip.id, notes.append(trip, listOf("Protetor")).id)
+        assertEquals("a mudada por último vem primeiro", trip.id, notes.all()[0].id)
+        assertTrue(notes.get(trip.id)!!.body.endsWith("tab\nProtetor"))
+        assertEquals(listOf(list.id), notes.titled("compras").map { it.id })
+        assertEquals(listOf(trip.id), notes.titled("viagem").map { it.id })
+        assertEquals(listOf(trip.id), notes.find(LAST).map { it.id })
+        assertEquals(listOf(loose.id), notes.find("óleo").map { it.id })
+        assertEquals(0, notes.find("dentista").size)
+        assertEquals("nota Trocar o óleo", loose.called)
+        assertEquals("lista de compras", list.called)
+        assertEquals(listOf("Leite"), Notes.match(list.lines, "leite"))
+        assertEquals("Lista de compras:\nLeite.\nPão de leite.", Notes.describe(listOf(list)))
+        assertEquals("2 notas.\nLista de compras:\nLeite.\nPão de leite.\nSem título:\nTrocar o óleo.", Notes.describe(listOf(list, loose)))
+        assertEquals("Ideias, sem texto.", Notes.describe(listOf(notes.put("Ideias", ""))))
+        notes.put("Compras do mês", "Arroz", list.id)
+        assertEquals("Compras do mês", notes.get(list.id)!!.title)
         notes.remove(notes.all())
         assertEquals(0, notes.all().size)
         file.delete()
+    }
+
+    @Test
+    fun `converte as listas da versao anterior`() {
+        val folder = Files.createTempDirectory("app").toFile()
+        File(folder, "notas.tsv").writeText("10\t\tTrocar o óleo\n11\tde compras\tLeite\n12\tde compras\tOvos\n13\t\tLigar para a Ana\n")
+        File(folder, "leituras.tsv").writeText(
+            "1\tde compras\t18:00\t12345\t\t2026-12-28T18:00\n2\t*\t08:00\t1234567\t\t2026-12-29T08:00\n3\t\t09:00\t1\t\t2027-01-04T09:00\n4\tdo nada\t09:00\t1\t\t2027-01-04T09:00\n",
+        )
+        repeat(2) { Notes.migrate(folder) }
+        val notes = Notes(File(folder, "blocos.tsv"))
+        assertEquals(setOf("" to "Trocar o óleo", "" to "Ligar para a Ana", "Lista de compras" to "Leite\nOvos"), notes.all().map { it.title to it.body }.toSet())
+        assertFalse(File(folder, "notas.tsv").exists())
+        val times = Recitals(File(folder, "leituras.tsv")).all()
+        assertEquals("as soltas não passam a ler as outras", listOf(11L, null, 10L, 13L), times.map { it.note })
+        assertEquals(4, times.map { it.id }.toSet().size)
+        folder.deleteRecursively()
     }
 }

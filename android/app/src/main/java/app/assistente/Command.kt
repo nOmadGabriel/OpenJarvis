@@ -113,7 +113,7 @@ object CommandParser {
         enough.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
 
     /** Sem [notes], "a lista de presidentes do Brasil" pode ser uma pesquisa. */
-    fun parse(spoken: String, now: LocalDateTime = LocalDateTime.now(), notes: Boolean = true): Command {
+    fun parse(spoken: String, now: LocalDateTime = LocalDateTime.now(), notes: Boolean = true, titles: List<String> = emptyList()): Command {
         // `folded` tem os mesmos índices de `text`, então a busca mantém os acentos originais.
         val text = spoken.map { if (it.isLetterOrDigit()) it else ' ' }.joinToString("")
             .trim().replace(Regex(" +"), " ")
@@ -123,7 +123,7 @@ object CommandParser {
         val body = folded.substring(start, end)
 
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
-        if (notes) NoteParser.parse(spoken, now)?.let { return Command.Note(it) }
+        if (notes) NoteParser.parse(spoken, now, titles)?.let { return Command.Note(it) }
         VolumeParser.parse(spoken)?.let { return Command.Volume(it) }
         ClockParser.parse(spoken, now)?.let { return Command.Clock(it) }
         if (nextAppointment.matches(body)) return Command.NextAppointment

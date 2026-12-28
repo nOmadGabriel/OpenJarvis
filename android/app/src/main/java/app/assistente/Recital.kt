@@ -21,15 +21,15 @@ import java.time.ZoneId
 /** Hora marcada para ler as notas em voz alta. Sem [days], é uma vez só, em [date]. */
 data class Recital(
     val id: Long,
-    /** Nula quer dizer todas as notas; vazia, só as anotações soltas. */
-    val list: String?,
+    /** Qual nota; nulo quer dizer todas. */
+    val note: Long?,
     val time: LocalTime,
     val days: Set<DayOfWeek>,
     val date: LocalDate?,
     /** Quando toca. Gravado para saber, depois de o celular ficar desligado, o que passou da hora. */
     val next: LocalDateTime,
 ) {
-    fun title() = if (list == null) "Todas as notas" else Notes.title(list)
+    fun title(notes: Notes) = if (note == null) "Todas as notas" else notes.get(note)?.name ?: "Nota apagada"
 
     fun repeats(): String = if (days.isEmpty()) ClockTalk.moment(next, LocalDateTime.now()) else "${ClockTalk.repeats(days)}, ${Say.at(time)}"
 
@@ -37,19 +37,14 @@ data class Recital(
         /** A primeira vez depois de [now], ou nulo se já passou. */
         fun next(time: LocalTime, days: Set<DayOfWeek>, date: LocalDate?, now: LocalDateTime): LocalDateTime? =
             if (days.isEmpty() && date != null) date.atTime(time).takeIf { it > now } else ClockOrder.Alarm(time, days).first(now)
-
-        /** "suas notas", "a lista de compras". */
-        fun what(list: String?) = when (list) {
-            null -> "suas notas"
-            "" -> "suas anotações"
-            else -> "a lista $list"
-        }
     }
 }
 
 /** Os horários marcados, guardados só no aparelho. */
 class Recitals(private val file: File) {
-    constructor(context: Context) : this(File(context.filesDir, "leituras.tsv"))
+    constructor(context: Context) : this(File(context.filesDir, "leituras.tsv")) {
+        Notes.migrate(context.filesDir)
+    }
 
     fun all(): List<Recital> = synchronized(LOCK) {
         if (!file.exists()) return emptyList()
@@ -57,21 +52,21 @@ class Recitals(private val file: File) {
             runCatching {
                 val p = line.split('\t')
                 Recital(
-                    p[0].toLong(), if (p[1] == ALL) null else p[1], LocalTime.parse(p[2]),
+                    p[0].toLong(), if (p[1] == ALL) null else p[1].toLong(), LocalTime.parse(p[2]),
                     p[3].map { DayOfWeek.of(it.digitToInt()) }.toSet(), p[4].takeIf { it.isNotEmpty() }?.let(LocalDate::parse), LocalDateTime.parse(p[5]),
                 )
             }.getOrNull()
         }
     }
 
-    fun of(list: String?) = all().filter { same(it.list, list) }
+    fun of(note: Long?) = all().filter { it.note == note }
 
-    /** Nulo se o horário já passou. Marcar de novo a mesma lista na mesma hora troca os dias. */
-    fun add(list: String?, time: LocalTime, days: Set<DayOfWeek>, date: LocalDate?, now: LocalDateTime): Recital? = synchronized(LOCK) {
+    /** Nulo se o horário já passou. Marcar de novo a mesma nota na mesma hora troca os dias. */
+    fun add(note: Long?, time: LocalTime, days: Set<DayOfWeek>, date: LocalDate?, now: LocalDateTime): Recital? = synchronized(LOCK) {
         val next = Recital.next(time, days, date, now) ?: return null
         val old = all()
-        val new = Recital((old.maxOfOrNull { it.id } ?: 0) + 1, list, time, days, if (days.isEmpty()) next.toLocalDate() else null, next)
-        save(old.filterNot { same(it.list, list) && it.time == time && (it.days.isEmpty() == days.isEmpty()) } + new)
+        val new = Recital((old.maxOfOrNull { it.id } ?: 0) + 1, note, time, days, if (days.isEmpty()) next.toLocalDate() else null, next)
+        save(old.filterNot { it.note == note && it.time == time && (it.days.isEmpty() == days.isEmpty()) } + new)
         return new
     }
 
@@ -94,14 +89,12 @@ class Recitals(private val file: File) {
         val draft = File(file.path + ".novo")
         draft.writeText(
             items.joinToString("") { r ->
-                listOf(r.id, r.list ?: ALL, r.time, r.days.sorted().joinToString("") { "${it.value}" }, r.date ?: "", r.next).joinToString("\t") + "\n"
+                listOf(r.id, r.note ?: ALL, r.time, r.days.sorted().joinToString("") { "${it.value}" }, r.date ?: "", r.next).joinToString("\t") + "\n"
             },
         )
         check(draft.renameTo(file)) { "Horários não gravados" }
         version++
     }
-
-    private fun same(one: String?, other: String?) = if (one == null || other == null) one == other else Notes.same(one, other)
 
     companion object {
         private val LOCK = Any()
@@ -126,15 +119,17 @@ class RecitalReceiver : BroadcastReceiver() {
         /** Lê o que deu a hora e agenda o próximo. */
         fun check(context: Context, now: LocalDateTime = LocalDateTime.now()) {
             val recitals = Recitals(context)
+            val notes = Notes(context)
+            // A leitura de uma nota apagada vai junto com ela.
+            recitals.all().filter { it.note != null && notes.get(it.note) == null }.let { if (it.isNotEmpty()) recitals.remove(it) }
             val due = recitals.due(now)
             schedule(context, recitals.all())
-            val notes = Notes(context)
-            // Lista vazia: não há o que ler, então fica quieto.
-            val full = due.filter { r -> if (r.list == null) notes.all().isNotEmpty() else notes.list(r.list).isNotEmpty() }
+            // Nota sem texto: não há o que ler, então fica quieto.
+            val full = due.filter { r -> (if (r.note == null) notes.all() else listOfNotNull(notes.get(r.note))).any { it.lines.isNotEmpty() } }
             val (late, ready) = full.partition { it.next < now.minusMinutes(LATE_MINUTES) }
             late.forEach { notice(context, it) }
             if (ready.isEmpty()) return
-            if (quiet(context) || !VoiceService.recite(context, ready.map { it.list })) ready.forEach { notice(context, it) }
+            if (quiet(context) || !VoiceService.recite(context, ready.map { it.note })) ready.forEach { notice(context, it) }
         }
 
         /** Em ligação ou no Não perturbe não fala. O silencioso sozinho não impede. */
@@ -159,15 +154,15 @@ class RecitalReceiver : BroadcastReceiver() {
             }
         }
 
-        fun notice(context: Context, recital: Recital) = notice(context, recital.list, "Era para ${Say.at(recital.next.toLocalTime())}.")
+        fun notice(context: Context, recital: Recital) = notice(context, recital.note, "Era para ${Say.at(recital.next.toLocalTime())}.")
 
         /** Avisa sem mostrar o conteúdo, que pode aparecer na tela bloqueada. */
-        fun notice(context: Context, list: String?, why: String) {
+        fun notice(context: Context, note: Long?, why: String) {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "Leituras marcadas", NotificationManager.IMPORTANCE_DEFAULT))
-            val id = 100 + (list ?: "*").hashCode().and(0xffff)
+            val id = id(note)
             val listen = PendingIntent.getForegroundService(
-                context, id, VoiceService.reciting(context, listOf(list)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                context, id, VoiceService.reciting(context, listOf(note)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             val open = PendingIntent.getActivity(context, id, MainActivity.notesIntent(context), PendingIntent.FLAG_IMMUTABLE)
             manager.notify(
@@ -180,7 +175,8 @@ class RecitalReceiver : BroadcastReceiver() {
             )
         }
 
-        fun dismiss(context: Context, list: String?) =
-            context.getSystemService(NotificationManager::class.java).cancel(100 + (list ?: "*").hashCode().and(0xffff))
+        fun dismiss(context: Context, note: Long?) = context.getSystemService(NotificationManager::class.java).cancel(id(note))
+
+        private fun id(note: Long?) = 100 + note.hashCode().and(0xffff)
     }
 }
