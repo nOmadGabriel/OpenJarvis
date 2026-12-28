@@ -3,7 +3,6 @@ package app.assistente
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Intent
@@ -63,7 +62,7 @@ class MainActivity : Activity() {
     private lateinit var history: History
     private lateinit var agenda: Agenda
     private lateinit var ui: Ui
-    private var backdrop: OwlBackdrop? = null
+    private var backdrop: Backdrop? = null
     private lateinit var steps: List<Step>
     private var screen = Screen.HOME
     private var step = 0
@@ -151,7 +150,7 @@ class MainActivity : Activity() {
         screen = next
         update = {}
         ui = Ui(this, prefs)
-        backdrop = if (ui.skin == Skin.OWL) OwlBackdrop(ui) else null
+        backdrop = Backdrop.create(ui)
         val body = when (next) {
             Screen.SETUP -> setup()
             Screen.HOME -> home()
@@ -173,7 +172,8 @@ class MainActivity : Activity() {
             }
         }
         setContentView(root)
-        if (next == Screen.HOME && ui.skin == Skin.OWL) smokeOver()
+        ui.tintBars(window)
+        if (next == Screen.HOME) smokeOver()
         update()
         handleBack()
     }
@@ -194,16 +194,15 @@ class MainActivity : Activity() {
     }
 
     private fun tabs(): View = ui.row(4).apply {
-        val bar = if (ui.skin == Skin.OWL) ui.skin.background else ui.skin.card
-        background = ui.shape(bar, 34)
+        background = ui.shape(ui.skin.bar, 34)
         setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
         layoutParams = ui.wide().apply { setMargins(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12)) }
         fun tab(target: Screen, label: String, icon: Int) {
             val on = screen == target || (screen == Screen.TESTS && target == Screen.SETTINGS)
-            val ink = if (on) ui.skin.background else ui.skin.text
+            val ink = if (on) ui.skin.onAccent else ui.skin.text
             val item = ui.column(2).apply {
                 gravity = Gravity.CENTER
-                background = ui.pressable(if (on) ui.accent else bar, 28)
+                background = ui.pressable(if (on) ui.accent else ui.skin.bar, 28)
                 isSelected = on
                 addView(
                     ImageView(context).apply {
@@ -270,17 +269,18 @@ class MainActivity : Activity() {
 
     private fun home(): View {
         val toggle = ui.button("Ligar", ui.skin.raised, height = 44) { toggleService() }
-        val owl = ui.skin == Skin.OWL
+        val scenic = ui.skin.scenic
+        val words = ui.skin.words
         val ring = StageView.create(ui).apply {
             isClickable = true
             isFocusable = true
             setOnClickListener { if (Status.current.running) VoiceService.talk(context) else toggleService() }
         }
-        val phase = ui.centered("", if (owl) 28f else 24f, 800).apply { typeface = ui.titleFont() }
+        val phase = ui.centered("", if (ui.skin == Skin.OWL) 28f else 24f, 800).apply { typeface = ui.titleFont() }
         val hint = ui.centered("", color = ui.skin.soft)
-        val heard = if (owl) ui.text("", 18f, 700, ui.inkAccent) else bubble(Palette.mix(ui.accent, ui.skin.card, 0.24f), Gravity.END)
-        val reply = if (owl) ui.text("", 19f, 500, ui.skin.ink).apply { maxLines = 5 } else bubble(ui.skin.raised, Gravity.START)
-        val card = ui.paper(10).apply {
+        val heard = if (scenic) ui.text("", 18f, 700, ui.inkAccent) else bubble(Palette.mix(ui.accent, ui.skin.card, 0.24f), Gravity.END)
+        val reply = if (scenic) ui.text("", 19f, 500, ui.skin.ink).apply { maxLines = 5 } else bubble(ui.skin.raised, Gravity.START)
+        val card = ui.note(10).apply {
             addView(heard)
             addView(reply)
         }
@@ -296,22 +296,23 @@ class MainActivity : Activity() {
             val now = Status.current
             toggle.text = if (now.running) "Desligar" else "Ligar"
             ring.show(now)
+            backdrop?.refresh()
             ring.contentDescription = if (now.talking) "Parar de falar" else "Falar com ${prefs.name}"
             answer.show(now.answer)
             ring.onReveal()
             card.visibility = if (now.answer == null) View.VISIBLE else View.GONE
             phase.text = when (now.stage) {
                 Status.Stage.OFF -> "Descansando"
-                Status.Stage.WAITING -> if (owl) "Pode chamar" else "Pode falar"
+                Status.Stage.WAITING -> words.waiting
                 Status.Stage.LISTENING -> "Ouvindo você"
-                Status.Stage.SEARCHING -> if (owl) "Folheando os livros" else "Pesquisando"
-                Status.Stage.REPLYING -> if (owl && now.scene == Status.Scene.BOARD) "Anotando na agenda" else "Respondendo"
+                Status.Stage.SEARCHING -> words.searching
+                Status.Stage.REPLYING -> if (now.scene == Status.Scene.BOARD) words.writing else "Respondendo"
             }
             hint.text = now.error ?: when (now.stage) {
                 Status.Stage.OFF -> "Toque em Ligar para ele ouvir"
-                Status.Stage.WAITING -> "Diga “Hey Jarvis” ou toque ${if (owl) "aqui" else "no anel"}"
-                Status.Stage.LISTENING -> if (owl) "A coruja está atenta" else ""
-                else -> "Toque ${if (owl) "na coruja" else "no anel"} para parar"
+                Status.Stage.WAITING -> "Diga “Hey Jarvis” ou toque ${words.touch}"
+                Status.Stage.LISTENING -> words.listening
+                else -> "Toque ${words.stop} para parar"
             }
             val empty = now.heard == null && now.reply == null
             heard.text = if (empty) "Que horas são?" else now.heard
@@ -326,19 +327,20 @@ class MainActivity : Activity() {
             addView(phase, ui.wide())
             addView(hint, ui.wide().apply { setMargins(0, ui.dp(4), 0, ui.dp(20)) })
             addView(card, ui.wide())
-            addView(answer, ui.wide(0, if (owl) 1.2f else 1.8f))
-            // O cenário acompanha o lugar da coruja e do pergaminho.
+            addView(answer, ui.wide(0, if (scenic) 1.2f else 1.8f))
+            // O cenário acompanha o lugar do personagem e do papel.
             addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
                 val top = view.top.toFloat()
-                backdrop?.room(top + ring.top + ring.height / 2f, top + hint.bottom + ui.dp(12))
+                val scene = ring as? SceneView ?: return@addOnLayoutChangeListener
+                backdrop?.room(top + ring.top + scene.middle, scene.unit, top + hint.bottom + ui.dp(12))
             }
         }
     }
 
     /** A fumaça passa por cima da tela inteira, sem receber toques. */
     private fun smokeOver() {
-        val owl = stage as? OwlView ?: return
-        val smoke = SmokeView(owl, paper)
+        val scene = stage as? SceneView ?: return
+        val smoke = SmokeView(scene, paper)
         addContentView(smoke, android.view.ViewGroup.LayoutParams(-1, -1))
     }
 
@@ -365,7 +367,7 @@ class MainActivity : Activity() {
         val events = ui.column(14)
         var loadedAt = 0L
         var playing = false
-        val play = ui.iconButton(R.drawable.ic_play, "Tocar", 72, ui.accent, ui.skin.background) {
+        val play = ui.iconButton(R.drawable.ic_play, "Tocar", 72, ui.accent, ui.skin.onAccent) {
             if (playing) music.pause() else music.resume()
         }
         val controls = ui.row(20).apply {
@@ -447,8 +449,8 @@ class MainActivity : Activity() {
                 ui.column(4).apply {
                     background = ui.pressable(ui.accent, 32)
                     setPadding(ui.dp(24), ui.dp(20), ui.dp(24), ui.dp(20))
-                    addView(ui.text(lead, 16f, 700, ui.skin.background))
-                    addView(ui.text(next.title, 28f, 800, ui.skin.background).apply { maxLines = 3 })
+                    addView(ui.text(lead, 16f, 700, ui.skin.onAccent))
+                    addView(ui.text(next.title, 28f, 800, ui.skin.onAccent).apply { maxLines = 3 })
                     setOnClickListener { openEvent(next) }
                 },
             )
@@ -488,7 +490,7 @@ class MainActivity : Activity() {
         val entries = history.all().asReversed()
         return page {
             val clear = ui.button("Apagar tudo", height = 44) {
-                AlertDialog.Builder(context)
+                ui.dialog()
                     .setMessage("Apagar todo o histórico?")
                     .setPositiveButton("Apagar") { _, _ ->
                         history.clear()
@@ -592,7 +594,7 @@ class MainActivity : Activity() {
         if (all.size > 1) {
             addView(ui.button("Trocar agenda") {
                 val names = all.map { if (it.name == it.account) it.name else "${it.name} (${it.account})" }
-                AlertDialog.Builder(context)
+                ui.dialog()
                     .setTitle("Marcar em")
                     .setSingleChoiceItems(names.toTypedArray(), all.indexOf(target)) { dialog, choice ->
                         prefs.calendarId = all[choice].id
@@ -610,7 +612,7 @@ class MainActivity : Activity() {
         addView(ui.heading("Pesquisa na internet", 18f))
         if (vault.has()) {
             addView(ui.text("Ligada, com o Gemini e a Pesquisa Google."))
-            addView(ui.text(NOTICE, 14f, color = ui.skin.soft))
+            addView(ui.text(notice(), 14f, color = ui.skin.soft))
             addView(ui.button("Remover chave") {
                 vault.clear()
                 show(Screen.SETTINGS)
@@ -618,7 +620,7 @@ class MainActivity : Activity() {
             return@apply
         }
         addView(ui.text("Crie uma chave grátis no site do Google, copie e cole aqui."))
-        addView(ui.text(NOTICE, 14f, color = ui.skin.soft))
+        addView(ui.text(notice(), 14f, color = ui.skin.soft))
         addView(ui.button("Criar chave no Google") {
             open(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
         })
@@ -636,6 +638,9 @@ class MainActivity : Activity() {
         }
         addView(save)
     }
+
+    private fun notice() =
+        if (ui.skin == Skin.CLINIC) "$NOTICE Nunca cite nomes nem casos de pacientes." else NOTICE
 
     /** Só guarda a chave depois que o Google a aceita. */
     private fun saveKey(vault: KeyVault, key: String, button: Button) {
@@ -658,8 +663,10 @@ class MainActivity : Activity() {
 
     private fun skinCard(): View = ui.card(14).apply {
         addView(ui.heading("Aparência", 18f))
+        // Com letra grande, os nomes não cabem lado a lado.
+        val stacked = resources.configuration.fontScale >= 1.2f
         addView(
-            ui.row(12).apply {
+            (if (stacked) ui.column(10) else ui.row(10)).apply {
                 Skin.entries.forEach { skin ->
                     val on = skin == ui.skin
                     val look = Ui(context, skin, skin.defaultColor)
@@ -672,7 +679,7 @@ class MainActivity : Activity() {
                         }
                         contentDescription = if (on) "${skin.label}, escolhido" else skin.label
                         isSelected = on
-                        val sample = if (skin == Skin.OWL) OwlPortrait(look) else null
+                        val sample = if (skin.scenic) Portrait(look) else null
                         addView(
                             ImageView(context).apply {
                                 if (sample != null) setImageDrawable(sample) else setImageResource(R.drawable.ic_ring)
@@ -680,20 +687,34 @@ class MainActivity : Activity() {
                             },
                             LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)),
                         )
-                        addView(look.centered(skin.label, 15f, 700))
+                        addView(look.centered(skin.label, 14f, 700))
                         setOnClickListener {
                             prefs.skin = skin
                             show(Screen.SETTINGS)
+                            if (skin == Skin.CLINIC && !on) patientNotice()
                         }
                     }
-                    addView(option, LinearLayout.LayoutParams(0, ui.dp(116), 1f))
+                    addView(option, if (stacked) ui.wide(ui.dp(124)) else LinearLayout.LayoutParams(0, ui.dp(128), 1f))
                 }
             },
         )
     }
 
+    private fun patientNotice() {
+        val history = if (prefs.keepHistory) "O histórico está ligado e guarda o texto dos pedidos." else "O histórico começa desligado."
+        ui.dialog()
+            .setTitle("Cuidado com dados de pacientes")
+            .setMessage(
+                "Nas pesquisas, não cite nomes nem casos: as perguntas vão para o Google.\n\n" +
+                    "Na agenda, prefira iniciais ou só “Sessão”. O nome do compromisso aparece na tela e pode ser lido em voz alta." +
+                    "\n\n$history Você pode mudar isso em Ajustes.",
+            )
+            .setPositiveButton("Entendi", null)
+            .show()
+    }
+
     private fun colorCard(): View = ui.card(14).apply {
-        addView(ui.heading(if (ui.skin == Skin.OWL) "Cor da magia" else "Cor do anel", 18f))
+        addView(ui.heading(ui.skin.words.color, 18f))
         addView(
             ui.row().apply {
                 Palette.colors(ui.skin).forEach { (name, color) ->
@@ -723,7 +744,7 @@ class MainActivity : Activity() {
                 .apply {
                     progressDrawable = GradientDrawable(
                         GradientDrawable.Orientation.LEFT_RIGHT,
-                        IntArray(13) { Color.HSVToColor(floatArrayOf(it * 30f, 0.65f, 1f)) },
+                        IntArray(13) { Palette.readable(Color.HSVToColor(floatArrayOf(it * 30f, 0.65f, 1f)), ui.skin.light) },
                     ).apply {
                         cornerRadius = ui.dp(8).toFloat()
                         setSize(-1, ui.dp(16))

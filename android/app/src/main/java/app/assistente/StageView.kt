@@ -3,7 +3,7 @@ package app.assistente
 import android.content.Context
 import android.view.View
 
-/** O centro da tela: o anel luminoso ou a coruja, mostrando o que o assistente está fazendo. */
+/** O centro da tela: o anel luminoso ou um personagem, mostrando o que o assistente está fazendo. */
 abstract class StageView(context: Context) : View(context) {
     abstract fun show(status: Status)
 
@@ -18,6 +18,10 @@ abstract class StageView(context: Context) : View(context) {
 
     companion object {
         fun create(ui: Ui): StageView =
-            if (ui.skin == Skin.OWL) OwlView(ui) else RingView(ui.context, ui.accent, R.drawable.ic_mic)
+            when (ui.skin) {
+                Skin.FUTURIST -> RingView(ui.context, ui.accent, R.drawable.ic_mic)
+                Skin.OWL -> OwlView(ui)
+                Skin.CLINIC -> BrainView(ui)
+            }
     }
 }

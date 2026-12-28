@@ -37,7 +37,8 @@ class LockActivity : Activity() {
         super.onCreate(savedInstanceState)
         val prefs = Prefs(this)
         val ui = Ui(this, prefs)
-        val owl = ui.skin == Skin.OWL
+        val scenic = ui.skin.scenic
+        val backdrop = Backdrop.create(ui)
         val clock = ui.centered("", 84f, 700).apply { typeface = ui.titleFont(700) }
         val date = ui.centered("", 18f)
         val ring = StageView.create(ui)
@@ -46,7 +47,7 @@ class LockActivity : Activity() {
         val answer = AnswerView(ui) { link ->
             unlock { startActivity(Intent(Intent.ACTION_VIEW, link)) }
         }
-        val card = ui.paper(4).apply {
+        val card = ui.note(4).apply {
             addView(ui.centered(prefs.name, 16f, 700, ui.inkAccent))
             addView(message)
         }
@@ -57,7 +58,7 @@ class LockActivity : Activity() {
             addView(date)
             addView(ring, ui.wide(0, 1f))
             addView(card, ui.wide())
-            addView(answer, ui.wide(0, if (owl) 1.2f else 1.8f))
+            addView(answer, ui.wide(0, if (scenic) 1.2f else 1.8f))
             addView(
                 ui.button("Desbloquear", ui.skin.background) { unlock {} },
                 LinearLayout.LayoutParams(ui.wide()).apply { topMargin = ui.dp(12) },
@@ -68,16 +69,20 @@ class LockActivity : Activity() {
             view.setPadding(ui.dp(24), bars.top + ui.dp(40), ui.dp(24), bars.bottom + ui.dp(12))
             WindowInsets.CONSUMED
         }
-        // O galho começa na borda da tela, fora da margem.
-        content.clipChildren = !owl
-        content.clipToPadding = !owl
-        content.background = if (owl) OwlBackdrop(ui) else ColorDrawable(ui.skin.background)
+        // O galho da coruja começa na borda da tela, fora da margem.
+        content.clipChildren = !scenic
+        content.clipToPadding = !scenic
+        content.background = backdrop ?: ColorDrawable(ui.skin.background)
         setContentView(content)
+        ui.tintBars(window)
         ring.onReveal = {
             message.alpha = ring.reveal
             answer.reveal(ring.reveal)
         }
-        if (ring is OwlView) {
+        if (ring is SceneView) {
+            content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                backdrop?.room(ring.top + ring.middle, ring.unit, 0f)
+            }
             val smoke = SmokeView(ring) { if (answer.visibility == View.VISIBLE) answer else card }
             addContentView(smoke, ViewGroup.LayoutParams(-1, -1))
         }

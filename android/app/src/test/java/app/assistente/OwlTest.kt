@@ -13,40 +13,40 @@ class OwlTest {
 
     @Test
     fun `segue o que o assistente esta fazendo`() {
-        val stage = OwlStage()
+        val stage = SceneStage()
         stage.show(waiting, 0f)
-        assertEquals(OwlStage.Act.SLEEP, stage.act)
+        assertEquals(SceneStage.Act.SLEEP, stage.act)
         assertTrue(stage.show(waiting.copy(stage = Status.Stage.LISTENING), 1f))
-        assertEquals(OwlStage.Act.LISTEN, stage.act)
+        assertEquals(SceneStage.Act.LISTEN, stage.act)
         assertTrue(stage.show(waiting.copy(stage = Status.Stage.SEARCHING), 2f))
-        assertEquals(OwlStage.Act.BOOKS, stage.act)
+        assertEquals(SceneStage.Act.BOOKS, stage.act)
         assertFalse(stage.show(waiting.copy(stage = Status.Stage.SEARCHING), 3f))
         assertEquals(2f, stage.since)
     }
 
     @Test
     fun `termina de escrever no quadro antes de cochilar`() {
-        val stage = OwlStage()
+        val stage = SceneStage()
         stage.show(reply(Status.Scene.BOARD, 1), 0f)
         assertFalse(stage.show(waiting, 3f))
-        assertEquals(OwlStage.Act.BOARD, stage.act)
-        assertTrue(stage.show(waiting, OwlStage.BOARD_SECONDS + 0.1f))
-        assertEquals(OwlStage.Act.SLEEP, stage.act)
+        assertEquals(SceneStage.Act.BOARD, stage.act)
+        assertTrue(stage.show(waiting, SceneStage.BOARD_SECONDS + 0.1f))
+        assertEquals(SceneStage.Act.SLEEP, stage.act)
     }
 
     @Test
     fun `um novo chamado e desligar interrompem a cena`() {
-        val stage = OwlStage()
+        val stage = SceneStage()
         stage.show(reply(Status.Scene.CAULDRON, 1), 0f)
         assertTrue(stage.show(waiting.copy(stage = Status.Stage.LISTENING), 0.5f))
         stage.show(reply(Status.Scene.BOARD, 2), 1f)
         assertTrue(stage.show(Status(), 1.5f))
-        assertEquals(OwlStage.Act.SLEEP, stage.act)
+        assertEquals(SceneStage.Act.SLEEP, stage.act)
     }
 
     @Test
     fun `cada resposta recomeca o caldeirao e so a longa leva tres ingredientes`() {
-        val stage = OwlStage()
+        val stage = SceneStage()
         stage.show(reply(Status.Scene.CAULDRON, 1), 0f)
         assertEquals(1, stage.throws.size)
         assertFalse(stage.show(reply(Status.Scene.CAULDRON, 1), 1f))

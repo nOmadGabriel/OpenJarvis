@@ -1,38 +1,20 @@
 package app.assistente
 
 import android.graphics.Canvas
-import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.Shader
-import android.graphics.drawable.Drawable
 
 /** Cenário parado atrás das telas: noite, teia no canto e, no Início, a árvore, a estante e o balcão. */
-class OwlBackdrop(private val ui: Ui) : Drawable() {
-    private val art = Sketch.load(ui.context, "coruja.txt")
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
+class OwlBackdrop(ui: Ui) : Backdrop(ui) {
     private val sky = Paint()
     private val candle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = RadialGradient(0f, 0f, 38f, 0x73FFC65C, 0x00FFC65C, Shader.TileMode.CLAMP)
     }
 
-    /** Altura do centro do anel e do balcão. Sem isso, só a noite aparece. */
-    private var center = 0f
-    private var floor = 0f
-
-    fun room(center: Float, floor: Float) {
-        if (center == this.center && floor == this.floor) return
-        this.center = center
-        this.floor = floor
-        invalidateSelf()
-    }
-
-    override fun onBoundsChange(bounds: android.graphics.Rect) {
+    override fun onBoundsChange(bounds: Rect) {
         sky.shader = LinearGradient(
             0f, 0f, 0f, bounds.height() * 0.7f, 0xFF101D17.toInt(), 0xFF36573F.toInt(), Shader.TileMode.CLAMP,
         )
@@ -45,7 +27,7 @@ class OwlBackdrop(private val ui: Ui) : Drawable() {
         canvas.drawRect(0f, 0f, wide, tall, sky)
         paint.style = Paint.Style.FILL
         STARS.forEachIndexed { i, (x, y) ->
-            paint.color = OwlView.fade(ui.skin.text, 0.45f + i % 4 * 0.12f)
+            paint.color = SceneView.fade(ui.skin.text, 0.45f + i % 4 * 0.12f)
             canvas.drawCircle(x * unit, y * unit, (1 + i % 3 * 0.5f) * unit, paint)
         }
         if (floor > 0) room(canvas, unit, wide, tall)
@@ -87,20 +69,6 @@ class OwlBackdrop(private val ui: Ui) : Drawable() {
             put(canvas, "chapeu-vassoura", wide, floor, unit)
         }
     }
-
-    private fun put(canvas: Canvas, name: String, x: Float, y: Float, scale: Float) {
-        canvas.save()
-        canvas.translate(x, y)
-        canvas.scale(scale, scale)
-        art.getValue(name).draw(canvas, paint, ui.accent)
-        canvas.restore()
-    }
-
-    override fun setAlpha(alpha: Int) = Unit
-    override fun setColorFilter(filter: ColorFilter?) = Unit
-
-    @Deprecated("Exigido pela classe base")
-    override fun getOpacity() = PixelFormat.OPAQUE
 
     private companion object {
         val STARS = listOf(

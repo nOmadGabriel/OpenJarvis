@@ -17,8 +17,10 @@ class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollVi
     private var web: WebView? = null
 
     init {
-        background = ui.paperShape()
+        background = ui.notepad()
         clipToOutline = true
+        // O texto rola por baixo da espiral, não por cima dela.
+        if (ui.skin == Skin.CLINIC) setPadding(0, ui.dp(26), 0, 0)
         isVerticalScrollBarEnabled = false
         visibility = View.GONE
     }
@@ -39,8 +41,8 @@ class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollVi
         scrollTo(0, 0)
         addView(
             ui.column(12).apply {
-                setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(18))
-                addView(ui.text(answer.text, if (ui.skin == Skin.OWL) 19f else 17f, color = ui.skin.ink))
+                setPadding(ui.dp(20), ui.dp(if (ui.skin == Skin.CLINIC) 4 else 18), ui.dp(20), ui.dp(18))
+                addView(ui.text(answer.text, if (ui.skin.scenic) 19f else 17f, color = ui.skin.ink))
                 answer.suggestions?.let { addView(suggestions(it), ui.wide()) }
                 if (!answer.fromAi) return@apply
                 if (answer.sources.isEmpty()) {

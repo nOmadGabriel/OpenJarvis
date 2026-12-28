@@ -52,7 +52,7 @@ O controle usa os comandos de mídia do Android. A API do Spotify não é usada 
 
 ## Licenças
 
-As letras são a [Nunito](https://github.com/googlefonts/nunito), a Alegreya e a Macondo, sob a licença
+As letras são a [Nunito](https://github.com/googlefonts/nunito), a Alegreya, a Macondo e a Grandstander, sob a licença
 OFL 1.1. Os textos das licenças vão dentro do app.
 
 Os modelos do [openWakeWord](https://github.com/dscripka/openWakeWord) são CC BY-NC-SA 4.0: só uso

@@ -29,8 +29,9 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("setupDone", false)
         set(value) = prefs.edit().putBoolean("setupDone", value).apply()
 
+    /** No consultório começa desligado, para não guardar nada de pacientes sem a pessoa querer. */
     var keepHistory: Boolean
-        get() = prefs.getBoolean("keepHistory", true)
+        get() = prefs.getBoolean("keepHistory", skin != Skin.CLINIC)
         set(value) = prefs.edit().putBoolean("keepHistory", value).apply()
 
     /** Atende música, hora e data com a tela bloqueada. */

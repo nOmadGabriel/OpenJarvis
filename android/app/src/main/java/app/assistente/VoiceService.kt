@@ -388,9 +388,9 @@ class VoiceService : Service() {
         val id = (++speech).toString()
         Status.update { copy(reply = text, scene = scene, sceneId = speech) }
         afterSpeech = then
-        val waits = scene == Status.Scene.CAULDRON && prefs.skin == Skin.OWL && OwlView.watched
+        val waits = scene == Status.Scene.CAULDRON && prefs.skin.scenic && SceneView.watched
         if (!waits) return speak(text, id)
-        val boom = if (Status.current.answer != null) OwlStage.FULL_BOOM else OwlStage.SHORT_BOOM
+        val boom = if (Status.current.answer != null) SceneStage.FULL_BOOM else SceneStage.SHORT_BOOM
         main.postDelayed({ if (started && id == speech.toString() && afterSpeech != null) speak(text, id) }, (boom * 1000).toLong())
     }
 

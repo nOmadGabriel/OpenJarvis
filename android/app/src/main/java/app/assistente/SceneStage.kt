@@ -1,7 +1,7 @@
 package app.assistente
 
 /** Decide qual cena a coruja está fazendo e até quando ela precisa terminar. Tempos em segundos. */
-class OwlStage {
+class SceneStage {
     enum class Act { SLEEP, LISTEN, TALK, BOARD, BOOKS, CAULDRON }
 
     var act = Act.SLEEP
