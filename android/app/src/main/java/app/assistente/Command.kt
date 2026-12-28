@@ -123,7 +123,7 @@ object CommandParser {
         val body = folded.substring(start, end)
 
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
-        if (notes) NoteParser.parse(spoken)?.let { return Command.Note(it) }
+        if (notes) NoteParser.parse(spoken, now)?.let { return Command.Note(it) }
         VolumeParser.parse(spoken)?.let { return Command.Volume(it) }
         ClockParser.parse(spoken, now)?.let { return Command.Clock(it) }
         if (nextAppointment.matches(body)) return Command.NextAppointment

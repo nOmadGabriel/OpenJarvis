@@ -28,13 +28,13 @@ class Speaker(
     private var phoneFailed = false
     private var waiting: (() -> Unit)? = null
     @Volatile private var current: Speech? = null
+    private var attributes = ATTRIBUTES
 
     init {
         phone = TextToSpeech(context) { status ->
             phoneReady = status == TextToSpeech.SUCCESS &&
                 phone.setLanguage(Locale.forLanguageTag("pt-BR")) >= TextToSpeech.LANG_AVAILABLE
             phoneFailed = !phoneReady
-            if (phoneReady) phone.setAudioAttributes(ATTRIBUTES)
             waiting?.invoke()
             waiting = null
         }
@@ -55,8 +55,10 @@ class Speaker(
         if (own()) thread(name = "voz-preparo") { runCatching { VoiceEngine.load(context) } }
     }
 
-    fun speak(text: String, id: String) {
+    /** [loud] sai pelo som do despertador, que toca também no silencioso. */
+    fun speak(text: String, id: String, loud: Boolean = false) {
         stop()
+        attributes = if (loud) LOUD else ATTRIBUTES
         val voice = prefs.voice
         if (voice == null || !own()) return usePhone(text, id)
         current = Speech(text, id, voice, prefs.speed).also { it.start() }
@@ -69,6 +71,7 @@ class Speaker(
         }
         if (phoneFailed) Status.update { copy(error = "Sem voz em português") }
         phone.setSpeechRate(prefs.speed)
+        if (phoneReady) phone.setAudioAttributes(attributes)
         val asked = phoneReady &&
             phone.speak(text.take(TextToSpeech.getMaxSpeechInputLength()), TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS
         if (!asked) onDone(id)
@@ -89,6 +92,7 @@ class Speaker(
     /** Prepara as frases em uma thread e toca em outra, para a voz começar antes de o texto acabar. */
     private inner class Speech(private val text: String, private val id: String, private val voice: Voice, private val speed: Float) {
         @Volatile var alive = true
+        private val sound = attributes
         private val ready = LinkedBlockingQueue<FloatArray>()
 
         /** O que ainda falta falar se a voz falhar no meio. */
@@ -127,7 +131,7 @@ class Speaker(
             val format = AudioFormat.Builder().setSampleRate(Supertonic.RATE).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
             val least = AudioTrack.getMinBufferSize(Supertonic.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-            val track = AudioTrack.Builder().setAudioAttributes(ATTRIBUTES).setAudioFormat(format)
+            val track = AudioTrack.Builder().setAudioAttributes(sound).setAudioFormat(format)
                 .setBufferSizeInBytes(maxOf(least, Supertonic.RATE)).setTransferMode(AudioTrack.MODE_STREAM).build()
             try {
                 var written = 0
@@ -182,6 +186,11 @@ class Speaker(
 
         val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        val LOUD: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
     }

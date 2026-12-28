@@ -3,6 +3,7 @@ package app.assistente
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.TimePickerDialog
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.ContentUris
@@ -41,9 +42,11 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -91,6 +94,7 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         music = MusicController(this)
         history = History(this)
+        runCatching { RecitalReceiver.check(this) }
         agenda = Agenda(this)
         steps = listOf(
             Step(
@@ -512,12 +516,14 @@ class MainActivity : Activity() {
     private fun notes(): View {
         val notes = Notes(this)
         val items = notes.all()
-        val seen = Notes.version
-        update = { if (Notes.version != seen) show(Screen.NOTES) }
+        val seen = Notes.version to Recitals.version
+        val times = Recitals(this).all().sortedBy { it.next }
+        update = { if (Notes.version to Recitals.version != seen) show(Screen.NOTES) }
         return page {
             addView(titleRow("Notas", ui.button("Escrever", height = 44) { editNote("", null) }))
             addView(ui.text("Diga “anote comprar leite” ou “leia minhas notas”. Ficam só neste celular e somem se o app for desinstalado.", color = ui.skin.soft))
             if (items.isEmpty()) addView(ui.centered("Nada anotado ainda.", 18f), ui.wide().apply { topMargin = ui.dp(60) })
+            if (times.isNotEmpty()) addView(timesCard(times))
             val groups = items.groupBy { it.list }.toSortedMap(compareBy({ it.isNotEmpty() }, { it }))
             groups.forEach { (list, some) ->
                 addView(
@@ -541,10 +547,60 @@ class MainActivity : Activity() {
                             },
                             ui.wide().apply { topMargin = ui.dp(8) },
                         )
+                        addView(ui.button("Marcar hora para ler", height = 44) { pickTime(list) }, ui.wide().apply { topMargin = ui.dp(8) })
                     },
                 )
             }
         }
+    }
+
+    private fun timesCard(times: List<Recital>) = ui.paper(4).apply {
+        addView(ui.heading("Leituras marcadas", 20f, ui.skin.ink))
+        addView(ui.text("Lê em voz alta mesmo com a tela bloqueada e no silencioso. Usa o volume do alarme.", color = ui.skin.ink))
+        times.forEach { one ->
+            addView(
+                ui.text("${one.title()}: ${one.repeats()}", 17f, 500, ui.skin.ink).apply {
+                    minimumHeight = ui.dp(48)
+                    gravity = Gravity.CENTER_VERTICAL
+                    contentDescription = "$text. Toque para mudar ou apagar"
+                    setOnClickListener {
+                        ui.dialog().setTitle(one.title()).setMessage("Lê ${one.repeats()}.")
+                            .setPositiveButton("Mudar") { _, _ -> pickTime(one.list, one) }
+                            .setNegativeButton("Fechar", null)
+                            .setNeutralButton("Apagar") { _, _ -> changeTimes { it.remove(listOf(one)) } }
+                            .show()
+                    }
+                },
+                ui.wide(),
+            )
+        }
+    }
+
+    private fun changeTimes(change: (Recitals) -> Unit) {
+        change(Recitals(this))
+        RecitalReceiver.check(this)
+    }
+
+    /** Escolhe a hora e depois os dias. */
+    private fun pickTime(list: String?, old: Recital? = null) {
+        val at = old?.time ?: LocalTime.of(8, 0)
+        val theme = if (ui.skin.light) android.R.style.Theme_Material_Light_Dialog_Alert else 0
+        TimePickerDialog(this, theme, { _, hour, minute -> pickDays(list, LocalTime.of(hour, minute), old) }, at.hour, at.minute, true).show()
+    }
+
+    private fun pickDays(list: String?, time: LocalTime, old: Recital?) {
+        val names = arrayOf("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo")
+        val chosen = BooleanArray(7) { old == null || DayOfWeek.of(it + 1) in old.days }
+        ui.dialog().setTitle("Que dias, ${Say.at(time)}? Sem nenhum, lê uma vez só")
+            .setMultiChoiceItems(names, chosen) { _, i, on -> chosen[i] = on }
+            .setPositiveButton("Salvar") { _, _ ->
+                changeTimes { times ->
+                    old?.let { times.remove(listOf(it)) }
+                    times.add(list, time, DayOfWeek.entries.filter { chosen[it.ordinal] }.toSet(), null, LocalDateTime.now())
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun editNote(list: String, item: Notes.Item?) {
@@ -1198,9 +1254,10 @@ class MainActivity : Activity() {
     companion object {
         private const val NOTES = "notas"
 
-        fun openNotes(context: Context) = context.startActivity(
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(NOTES, true),
-        )
+        fun notesIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(NOTES, true)
+
+        fun openNotes(context: Context) = context.startActivity(notesIntent(context))
 
         private const val NOTICE = "Só as perguntas de pesquisa vão para o Google, que pode guardá-las e usá-las para melhorar " +
             "os produtos dele. O tema também pode ir para a Wikipédia. Não pesquise dados pessoais. Agenda, notas, histórico e música não são enviados."

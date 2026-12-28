@@ -2,6 +2,8 @@ package app.assistente
 
 import android.content.Context
 import java.io.File
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.util.Locale
 
 /** Bloco de notas do app, guardado só no aparelho. Cada item é uma linha; a lista vazia guarda as anotações soltas. */
@@ -62,6 +64,8 @@ class Notes(private val file: File) {
 
         private fun key(list: String) = AppointmentParser.fold(list).replace(Regex("^d[aeo]s? "), "")
 
+        fun same(one: String, other: String) = key(one) == key(other)
+
         fun title(list: String) = if (list.isEmpty()) "Anotações" else "Lista $list"
 
         fun count(amount: Int) = if (amount == 1) "1 item" else "$amount itens"
@@ -93,6 +97,12 @@ sealed interface NoteOrder {
     /** Sem [text], ele pede para ditar. */
     data class Write(val list: String? = null, val text: String? = null) : NoteOrder
     data class Read(val list: String? = null, val open: Boolean = false) : NoteOrder
+    /** Ler sempre na hora marcada. Sem hora em [at], ele pergunta. */
+    data class ReadAt(val list: String?, val at: ClockOrder.Alarm) : NoteOrder
+
+    /** Sem [list] nem [time], vale para todos os horários marcados. */
+    data class StopReading(val list: String? = null, val time: LocalTime? = null) : NoteOrder
+    data object WhenRead : NoteOrder
     data class Open(val list: String? = null) : NoteOrder
     data class Erase(val list: String? = null, val text: String? = null, val last: Boolean = false, val all: Boolean = false) : NoteOrder
 }
@@ -126,6 +136,23 @@ object NoteParser {
     /** "Abra o bloco de notas e escreva: comprar leite." */
     private val openWrite = rule("$PLEASE(?:abr[ae]|abrir|acess[ae]r?) $MY$PAD e (?=(?:anot|escrev|registr))")
 
+    private const val HOUR = "(?:horarios?|horas?|leituras?|lembretes?)"
+    private const val VERBS = "(?:ler|leia|le|recitar|recite|leitura|falar|fale)"
+    private val stopReading = rule(
+        "$PLEASE(?:(?:cancel|desmar|desativ|par|tir|apag|remov|exclu|delet|deslig)[a-z]* (?:(?:o|a|os|as|todos|todas|meu|minha|meus|minhas) )*(?:de $VERBS|$HOUR(?: marcad[oa]s?)?(?: (?:de|da|para|pra) $VERBS)?)" +
+            "|nao (?:precisa |quero que voce )?(?:mais )?$VERBS(?: mais)?)(?= |$)",
+    )
+    private val plan = rule(
+        "$PLEASE(?:marc|marq|program|agend|defin|colo[cq]|bot|cri|ativ)[a-z]* (?:(?:um|uma|o|a) )?(?:$HOUR )?(?:(?:de|da|para|pra|que) )?(?:(?:voce|eu) )?(?:me )?$VERBS(?= |$)",
+    )
+    private val whenRead = rule(
+        "(?=.*(?:$VERBS|leituras|$PAD|listas?)(?: |$))$PLEASE(?:(?:a )?que horas|quando|quais (?:sao )?(?:os |as )?$HOUR|(?:mostr|list|diz|dig)[a-z]* (?:os |as )?$HOUR)(?: (?:voce|vai|estao|marcad[oa]s?|de|da|para|pra|$VERBS))*(?: $MY(?:$PAD|$LIST))?(?: marcad[oa]s?)?" +
+            "|$PLEASE(?:quais (?:sao )?(?:as )?|(?:mostr|list)[a-z]* (?:as )?)?(?:minhas )?leituras marcadas",
+    )
+    /** O que sobra depois de tirar o verbo e o horário: vazio, as notas ou uma lista. */
+    private val reads = rule("^ *(?:(?:d[aeo]s? )?(?:tod[oa]s )?$MY(?:$PAD|$LIST))?(?: (?:mais|em voz alta|para mim|pra mim|por favor))* *$")
+    private val loose = Regex("^(?:(?:para|pra|e|a|as|no|na|em) )+(?=(?:$read)\\b)|(?: (?:para|pra|a|as|e|no|na|em|sempre|horario))+$")
+
     private val atEnd = rule(" $AT (?:meu |minha |meus |minhas )?(?:$PAD|$LIST)(?: por favor)? *$")
     private val atStart = rule("^ *$AT (?:meu |minha |meus |minhas )?(?:$PAD|listas?(?: (d[aeo]s? [a-z0-9]+))?)(?: que)?(?= |$)")
     private val lead = rule("^ *(?:(?:ai|para mim|pra mim|por favor|(?:uma |a )?(?:nota|anotacao)|o seguinte|que|dizendo|sobre) )+")
@@ -139,9 +166,10 @@ object NoteParser {
     private val agenda = rule("(?:^| )(?:agenda|compromisso|evento|calendario)(?= |$)")
     private val split = Regex(" *[,;] *(?:e +)?| +e +(?=\\S)")
 
-    fun parse(spoken: String): NoteOrder? {
+    fun parse(spoken: String, now: LocalDateTime): NoteOrder? {
         val text = Said(spoken)
         if (music.containsMatchIn(text.soft)) return null
+        timed(spoken, now)?.let { return it }
         text.take(openWrite)
         ask.find(text.soft)?.let { match ->
             val list = match.groupValues.drop(1).dropLast(1).firstOrNull { it.isNotEmpty() }?.let { said(text, match, it) }
@@ -158,6 +186,26 @@ object NoteParser {
         if (leadOnly.matches(text.soft)) return NoteOrder.Write(place?.ifEmpty { null })
         text.take(lead)
         return NoteOrder.Write(place?.ifEmpty { null }, tidy(text.original))
+    }
+
+    /** "Leia minhas notas todo dia às 8h", "cancele a leitura das notas". */
+    private fun timed(spoken: String, now: LocalDateTime): NoteOrder? {
+        val text = AppointmentParser.Text(spoken)
+        if (whenRead.matches(text.folded)) return NoteOrder.WhenRead
+        if (text.take(stopReading) != null) {
+            val time = ClockParser.moment(text, now).time
+            val match = reads.matchEntire(text.folded) ?: return null
+            return NoteOrder.StopReading(match.groups[1]?.let { text.original.substring(it.range) }, time)
+        }
+        val asked = text.take(plan) != null
+        if (!asked && !reading.containsMatchIn(text.folded)) return null
+        val at = ClockParser.moment(text, now)
+        if (at.time == null && at.days.isEmpty() && !asked) return null
+        text.trimTo(loose)
+        val match = (if (asked) reads else ask).matchEntire(text.folded) ?: return null
+        if (asked && match.value.isBlank()) return null
+        val list = match.groups.drop(1).dropLast(if (asked) 0 else 1).firstOrNull { it != null }
+        return NoteOrder.ReadAt(list?.let { text.original.substring(it.range) }, at)
     }
 
     private fun erase(text: Said): NoteOrder? {

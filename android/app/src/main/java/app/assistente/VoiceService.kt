@@ -42,15 +42,23 @@ class VoiceService : Service() {
     private lateinit var spotify: SpotifySearch
     private lateinit var agenda: Agenda
     private lateinit var notes: Notes
+    private lateinit var recitals: Recitals
     private lateinit var clock: ClockControl
     private lateinit var transcriber: Transcriber
     private lateinit var speaker: Speaker
     private lateinit var wakeLock: PowerManager.WakeLock
     private lateinit var focus: AudioFocusRequest
+    private lateinit var loudFocus: AudioFocusRequest
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val tone by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
 
     private var started = false
+
+    /** Ligado só para uma leitura marcada, sem microfone: ao terminar, desliga. */
+    private var readingOnly = false
+    private var reciting = false
+    private val waiting = ArrayDeque<String?>()
+    private var waitingSince = 0L
     private var talking = false
     private var afterSpeech: (() -> Unit)? = null
     private var turn = 0
@@ -67,12 +75,14 @@ class VoiceService : Service() {
         spotify = SpotifySearch(this, music)
         agenda = Agenda(this)
         notes = Notes(this)
+        recitals = Recitals(this)
         clock = ClockControl(this)
         transcriber = Transcriber(this)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "assistente:escuta")
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(Speaker.ATTRIBUTES).build()
+        loudFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(Speaker.LOUD).build()
         speaker = Speaker(
             this, prefs,
             onStart = { id ->
@@ -84,6 +94,16 @@ class VoiceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_RECITE) return recite(intent)
+        if (intent?.action == ACTION_STOP) {
+            if (reciting) interrupt() else if (!started) leave()
+            return if (started && !readingOnly) START_STICKY else START_NOT_STICKY
+        }
+        if (readingOnly && (intent?.action != ACTION_TALK || !talking)) {
+            // Ligaram a escuta durante a leitura.
+            readingOnly = !begin()
+            return if (readingOnly) START_NOT_STICKY else START_STICKY
+        }
         if (!started && !begin()) {
             stopSelf()
             return START_NOT_STICKY
@@ -110,11 +130,84 @@ class VoiceService : Service() {
             leaveForeground()
             return false
         }
+        ready()
+        if (!talking) Status.update { copy(stage = Status.Stage.WAITING, error = null) }
+        return true
+    }
+
+    private fun ready() {
         started = true
         @Suppress("WakelockTimeout") // A escuta é contínua; o usuário desliga pelo app.
-        wakeLock.acquire()
-        Status.update { copy(stage = Status.Stage.WAITING, error = null) }
-        return true
+        if (!wakeLock.isHeld) wakeLock.acquire()
+    }
+
+    /** O serviço iniciado em primeiro plano precisa entrar nele antes de sair. */
+    private fun leave() {
+        leaveForeground()
+        stopSelf()
+    }
+
+    /** Deu a hora de ler. Com a escuta desligada, liga só o som, que não depende do microfone. */
+    private fun recite(intent: Intent): Int {
+        if (!started) {
+            try {
+                startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Leitura não liberada em segundo plano", e)
+                lists(intent).forEach { RecitalReceiver.notice(this, it, "O Android não deixou ler na hora.") }
+                leave()
+                return START_NOT_STICKY
+            }
+            readingOnly = true
+            ready()
+            Status.update { copy(stage = Status.Stage.WAITING, error = null) }
+        }
+        if (waiting.isEmpty()) waitingSince = SystemClock.elapsedRealtime()
+        waiting += lists(intent).filter { it !in waiting }
+        lists(intent).forEach { RecitalReceiver.dismiss(this, it) }
+        if (!talking) reciteNext()
+        return if (readingOnly) START_NOT_STICKY else START_STICKY
+    }
+
+    private fun lists(intent: Intent) = intent.getStringArrayExtra(LISTS).orEmpty().map { if (it == ALL) null else it }
+
+    /** Espera a vez se um alarme estiver tocando. */
+    private fun reciteNext() {
+        if (!started || talking || waiting.isEmpty()) return
+        if (clock.ringing()) {
+            if (SystemClock.elapsedRealtime() - waitingSince < RINGING_MS) {
+                main.postDelayed(::reciteNext, RETRY_MS)
+                return
+            }
+            waiting.forEach { RecitalReceiver.notice(this, it, "Um alarme estava tocando na hora.") }
+            waiting.clear()
+            return giveUp()
+        }
+        val lists = waiting.toList()
+        waiting.clear()
+        val items = if (null in lists) notes.all() else lists.flatMap { notes.list(it!!) }.distinct()
+        if (items.isEmpty()) return giveUp()
+        talking = true
+        reciting = true
+        turn++
+        val current = turn
+        wakeAt = SystemClock.elapsedRealtime()
+        detection?.stop()
+        detection = null
+        audio.requestAudioFocus(loudFocus)
+        speaker.prepare()
+        val text = Notes.describe(items)
+        Status.update {
+            copy(stage = Status.Stage.REPLYING, heard = null, reply = null, answer = Research.Answer(text, fromAi = false), heardMs = 0, replyMs = 0, error = null)
+        }
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+        if (locked()) LockActivity.show(this)
+        remember("Leitura marcada", "Leu o bloco de notas")
+        runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 60) }.getOrNull()?.let { bell ->
+            bell.startTone(ToneGenerator.TONE_PROP_ACK, 300)
+            main.postDelayed(bell::release, 1_000)
+        }
+        main.postDelayed({ if (started && turn == current) say("Hora das suas notas.\n$text") }, 1_000)
     }
 
     /**
@@ -129,8 +222,22 @@ class VoiceService : Service() {
         }.onFailure { Log.w(TAG, "Saída do primeiro plano falhou", it) }
     }
 
+    /** Não vai ler: a escuta, se ligada, segue como estava. */
+    private fun giveUp() {
+        if (readingOnly) waitForWakeWord()
+    }
+
     private fun waitForWakeWord() {
         talking = false
+        if (waiting.isNotEmpty()) {
+            Status.update { copy(stage = Status.Stage.WAITING) }
+            main.postDelayed(::reciteNext, 500)
+            // Enquanto um alarme toca, a escuta continua: dá para pedir para desligá-lo.
+            if (readingOnly) return
+        } else if (readingOnly) {
+            Status.update { copy(stage = Status.Stage.OFF) }
+            return stopSelf()
+        }
         Status.update { copy(stage = Status.Stage.WAITING) }
         detection = Detection().also { it.start() }
     }
@@ -159,6 +266,7 @@ class VoiceService : Service() {
     private fun interrupt() {
         turn++
         speech++
+        if (reciting) waiting.clear()
         afterSpeech = null
         speaker.stop()
         spotify.cancel()
@@ -244,7 +352,8 @@ class VoiceService : Service() {
     private fun allowedLocked(order: NoteOrder) = when (order) {
         is NoteOrder.Write -> prefs.writeNotesLocked
         is NoteOrder.Read -> prefs.readNotesLocked && !order.open
-        is NoteOrder.Open, is NoteOrder.Erase -> false
+        // Marcar uma leitura vale como autorizar a voz alta, então também pede o desbloqueio.
+        is NoteOrder.Open, is NoteOrder.Erase, is NoteOrder.ReadAt, is NoteOrder.StopReading, NoteOrder.WhenRead -> false
     }
 
     private fun remember(asked: String, did: String) {
@@ -319,6 +428,12 @@ class VoiceService : Service() {
                     say("Abrindo suas notas.", Status.Scene.TALK) { MainActivity.openNotes(this); finishTurn() }
                 }
                 is NoteOrder.Erase -> erase(order, asked)
+                is NoteOrder.ReadAt -> readAt(order.list, order.at, asked)
+                is NoteOrder.StopReading -> stopReading(order, asked)
+                NoteOrder.WhenRead -> {
+                    val all = recitals.all().sortedBy { it.next }
+                    say(if (all.isEmpty()) "Nenhuma leitura marcada." else all.joinToString(" ") { "${it.title()}, ${it.repeats()}." })
+                }
             }
         }.onFailure(::notesFailed)
     }
@@ -382,6 +497,47 @@ class VoiceService : Service() {
         val text = Notes.describe(items)
         Status.update { copy(answer = Research.Answer(text, fromAi = false)) }
         say(text)
+    }
+
+    private fun readAt(list: String?, at: ClockOrder.Alarm, asked: String, tries: Int = 0) {
+        val time = at.time
+        if (time == null) {
+            if (tries > 1) return say("Não entendi a hora, então não marquei.", Status.Scene.TALK)
+            return say(if (tries == 0) "A que horas?" else "Não entendi. A que horas?", Status.Scene.TALK) {
+                hear { text, _ ->
+                    Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                    when {
+                        locked() -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                        text != null && AppointmentParser.confirmation(text) == false -> say("Tudo bem, não marquei.", Status.Scene.TALK)
+                        else -> runCatching {
+                            readAt(list, if (text == null) at else ClockParser.complete(at, text, LocalDateTime.now()), asked, tries + 1)
+                        }.onFailure(::notesFailed)
+                    }
+                }
+            }
+        }
+        val now = LocalDateTime.now()
+        val new = recitals.add(list, time, at.days, at.date, now) ?: return say("Esse horário já passou.", Status.Scene.TALK)
+        RecitalReceiver.check(this)
+        remember(asked, "Marcou hora para ler as notas")
+        Status.update { copy(board = listOf(new.title(), new.repeats(), "ler em voz alta")) }
+        val first = if (at.days.isEmpty()) "" else " A primeira vez é ${ClockTalk.moment(new.next, now)}."
+        val empty = (if (list == null) notes.all() else notes.list(list)).isEmpty()
+        val warn = if (empty) " Por enquanto não há nada anotado aí. Se continuar assim, fico quieto." else ""
+        say("Combinado. Vou ler ${Recital.what(list)} ${new.repeats()}, mesmo com a tela bloqueada.$first$warn", Status.Scene.BOARD)
+    }
+
+    private fun stopReading(order: NoteOrder.StopReading, asked: String) {
+        val scope = if (order.list == null) recitals.all() else recitals.of(order.list)
+        // "Das 7" pode ser das 19.
+        val found = if (order.time == null) scope else scope.filter { it.time == order.time }
+            .ifEmpty { scope.filter { it.time.hour % 12 == order.time.hour % 12 && it.time.minute == order.time.minute } }
+        if (found.isEmpty()) return say("Não encontrei essa leitura marcada.", Status.Scene.TALK)
+        recitals.remove(found)
+        RecitalReceiver.check(this)
+        remember(asked, "Desmarcou a leitura das notas")
+        val which = found.joinToString("; ") { "${it.title()}, ${it.repeats()}" }
+        say("Pronto. Não vou mais ler: $which. As notas continuam guardadas.", Status.Scene.TALK)
     }
 
     private fun erase(order: NoteOrder.Erase, asked: String) {
@@ -736,7 +892,7 @@ class VoiceService : Service() {
     }
 
     private fun speak(text: String, id: String) {
-        speaker.speak(text, id)
+        speaker.speak(text, id, loud = reciting)
         main.postDelayed({
             if (id == speech.toString() && afterSpeech != null) speaker.stop()
             spoken(id)
@@ -754,6 +910,11 @@ class VoiceService : Service() {
 
     private fun finishTurn() {
         audio.abandonAudioFocusRequest(focus)
+        if (reciting) {
+            reciting = false
+            audio.abandonAudioFocusRequest(loudFocus)
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+        }
         waitForWakeWord()
     }
 
@@ -766,6 +927,7 @@ class VoiceService : Service() {
         speaker.shutdown()
         tone.release()
         audio.abandonAudioFocusRequest(focus)
+        audio.abandonAudioFocusRequest(loudFocus)
         if (wakeLock.isHeld) wakeLock.release()
         Status.update { copy(stage = Status.Stage.OFF) }
         super.onDestroy()
@@ -781,10 +943,16 @@ class VoiceService : Service() {
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("${prefs.name} está ouvindo")
-            .setContentText("Diga “${prefs.call}”")
+            .setContentTitle(if (reciting || readingOnly) "Lendo suas notas" else "${prefs.name} está ouvindo")
+            .setContentText(if (reciting || readingOnly) "Na hora que você marcou" else "Diga “${prefs.call}”")
             .setContentIntent(open)
             .setOngoing(true)
+            .apply {
+                if (!reciting) return@apply
+                val stop = Intent(this@VoiceService, VoiceService::class.java).setAction(ACTION_STOP)
+                val tap = PendingIntent.getForegroundService(this@VoiceService, 1, stop, PendingIntent.FLAG_IMMUTABLE)
+                addAction(Notification.Action.Builder(null, "Parar", tap).build())
+            }
             .build()
     }
 
@@ -858,6 +1026,11 @@ class VoiceService : Service() {
         private const val CHANNEL = "escuta"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_TALK = "app.assistente.TALK"
+        private const val ACTION_RECITE = "app.assistente.RECITE"
+        private const val ACTION_STOP = "app.assistente.STOP"
+        private const val LISTS = "listas"
+        private const val ALL = "*"
+        private const val RINGING_MS = 10 * 60_000L
         private const val ACTION_RELOAD = "app.assistente.RELOAD"
         private const val SPEECH_TIMEOUT_MS = 20_000L
         private const val NOT_ASSISTANT =
@@ -869,6 +1042,13 @@ class VoiceService : Service() {
         fun start(context: Context) = launch(context, null)
 
         fun talk(context: Context) = launch(context, ACTION_TALK)
+
+        fun reciting(context: Context, lists: List<String?>): Intent = Intent(context, VoiceService::class.java).setAction(ACTION_RECITE)
+            .putExtra(LISTS, lists.map { it ?: ALL }.toTypedArray())
+
+        /** Falso se o Android não deixar ligar o serviço agora. */
+        fun recite(context: Context, lists: List<String?>) = runCatching { context.startForegroundService(reciting(context, lists)) }
+            .onFailure { Log.w(TAG, "Leitura não iniciada", it) }.isSuccess
 
         /** Passa a atender pelo chamado atual, se a escuta estiver ligada. */
         fun reload(context: Context) {

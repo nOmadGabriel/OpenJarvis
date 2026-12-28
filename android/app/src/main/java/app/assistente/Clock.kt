@@ -97,6 +97,7 @@ object ClockParser {
     private val bare = Regex("^$TO($N)$after?$")
 
     private val daily = Regex("\\b(?:tod[oa]s? (?:os |santo )?dias?(?! (?:de semana|uteis|util))|diariamente)\\b")
+    private val eachPart = Regex("\\btod[ao]s?(?: as| os)? (manha|tarde|noite)s?\\b")
     private val workdays = Regex("\\b(?:(?:de )?segunda(?: feira)? (?:a|ate) sexta(?: feira)?|(?:(?:nos|em|todos os|todo) )?dias? (?:de semana|uteis|util)|durante a semana)\\b")
     private val weekend = Regex("\\b(?:(?:nos|no|todo|todos os|aos) )?(?:fim|fins|final|finais) de semana\\b")
     private val weekly = Regex("\\b(?:(?:tod[oa]s?|aos|nas|as)(?: [oa]s?)? $DAYS(?: feira)?s?|${DAYS}s|$DAYS(?: feira)?(?= (?:e )?(?:(?:no|na|as?) )?$DAYS))(?:(?: e|) (?:(?:tod[oa]s?|aos?|as?|no|na) )?$DAYS(?: feira)?s?)*\\b")
@@ -117,6 +118,12 @@ object ClockParser {
         if (text.take(alarm) != null) return alarm(text, now, false).let { it.copy(label = label(text)) }
         if (text.take(wake) != null) return alarm(text, now, true)
         return null
+    }
+
+    /** Só o horário e os dias, tirados de [text]: serve para outros pedidos com hora marcada. */
+    internal fun moment(text: AppointmentParser.Text, now: LocalDateTime): ClockOrder.Alarm {
+        text.change(eachPart) { "todo dia da ${it.groupValues[1]} " }
+        return alarm(text, now, false)
     }
 
     /** Junta a resposta de "para que horas?" ou "de quanto tempo?". */
