@@ -57,9 +57,10 @@ class Notes(private val file: File) {
         val all = all()
         val key = key(said)
         if (key.isEmpty()) return all.filter { said.isNotBlank() && Note.isList(said) && Note.isList(it.title) }
+        if (said == NoteParser.HERE) return listOfNotNull(open?.let(::get) ?: all.firstOrNull())
         val named = all.filter { it.title.isNotEmpty() }
         return named.filter { key(it.title) == key }
-            .ifEmpty { if (said == NoteParser.LAST) all.take(1) else named.filter { key(it.title).split(' ').containsAll(key.split(' ')) } }
+            .ifEmpty { if (said == NoteParser.LAST) all.take(1) else named.filter { note -> key.split(' ').all { word -> key(note.title).split(' ').any { NoteEdit.same(it, word) } } } }
     }
 
     /** Pelo título ou, se nenhum servir, pelo texto. */
@@ -84,6 +85,10 @@ class Notes(private val file: File) {
 
     companion object {
         private val LOCK = Any()
+
+        /** A nota aberta na tela, a que a pessoa chama de "essa nota". */
+        @Volatile
+        var open: Long? = null
 
         /** Muda a cada gravação, para a tela aberta se atualizar. */
         @Volatile
@@ -153,14 +158,6 @@ class Notes(private val file: File) {
             return "${count(notes.size)}.\n" + notes.joinToString("\n") { one(it, false) }
         }
 
-        /** As linhas que têm todas as palavras ditas; se uma delas for exatamente o que foi dito, só ela. */
-        fun match(lines: List<String>, said: String): List<String> {
-            val asked = words(said)
-            if (asked.isEmpty()) return emptyList()
-            val found = lines.filter { words(it).containsAll(asked) }
-            return found.filter { words(it) == asked }.ifEmpty { found }
-        }
-
         private val SMALL = setOf("o", "a", "os", "as", "de", "do", "da", "dos", "das", "um", "uma", "e", "que", "com", "no", "na", "sobre")
         private val KINDS = setOf("lista", "listas", "nota", "anotacao")
     }
@@ -182,9 +179,12 @@ sealed interface NoteOrder {
     data object WhenRead : NoteOrder
     data class Open(val note: String? = null) : NoteOrder
 
-    /** Com [text] ou [last], só essa linha; com [clear], todo o texto, mas a nota fica. Com [all], todas as notas. */
+    /**
+     * Com [text], só isso; com [line], só essa linha (-1 é a última); com [clear], todo o texto, mas a nota fica. Com [all], todas as notas.
+     * Sem [note], procura [text] em todas.
+     */
     data class Erase(
-        val note: String? = null, val text: String? = null, val last: Boolean = false, val clear: Boolean = false, val all: Boolean = false,
+        val note: String? = null, val text: String? = null, val line: Int? = null, val clear: Boolean = false, val all: Boolean = false,
     ) : NoteOrder
 }
 
@@ -192,6 +192,9 @@ sealed interface NoteOrder {
 object NoteParser {
     /** A nota mudada por último. */
     const val LAST = "última"
+
+    /** "Essa nota": a que está aberta ou, sem nenhuma aberta, a última. */
+    const val HERE = "essa"
     private val BRAZIL = Locale.forLanguageTag("pt-BR")
 
     /** Entre as palavras pode haver pontuação, que chega aqui como espaço. */
@@ -204,8 +207,9 @@ object NoteParser {
     private const val IN = "(?:na|nessa|nesta|em|para a|pra|dentro da)"
 
     /** "Chamada Viagem", "com o título Viagem", "da viagem". */
-    private const val LINK = "(?:chamad[oa]|intitulad[oa]|com (?:o )?(?:titulo|nome)(?: de)?|(?:de|do) titulo|que (?:fala|diz)(?: (?:de|do|da|sobre))?|d[aeo]s?|sobre(?: [ao]s?)?)"
+    private const val LINK = "(?:chamad[oa]|intitulad[oa]|com (?:o )?(?:titulo|nome)(?: de)?|(?:de|do) titulo|que (?:fala|diz)(?: (?:de|do|da|sobre))?|que (?:se )?chama|de nome|d[aeo]s?|sobre(?: [ao]s?)?)"
     private const val TITLE = "((?!(?:que|e|ou|para|pra|por favor|em voz|fiscal|fiscais|promissoria|de credito)\\b)[a-z0-9]+(?: [a-z0-9]+){0,6}?)"
+    private const val COUNT = "(?:um|dois|tres|quatro|cinco|seis|sete|oito|nove|dez)"
     private const val LIST = "(listas?(?: d[aeo]s? [a-z0-9]+(?: (?!(?:que|e|com|para|pra)\\b)[a-z0-9]+){0,3}?)?)"
 
     /** Uma nota só. Três grupos: a última, o título ou a lista. */
@@ -213,8 +217,16 @@ object NoteParser {
 
     private val write = rule("$PLEASE(?:anot[ae]r?|escrev[ae]r?|escrever|registr[ae]r?|dit[ae]r?)(?= |$)")
     private val put = rule("$PLEASE(?:colo(?:ca|car|que)|adicion[ae]r?|bot[ae]r?|acrescent[ae]r?|inclu(?:i|ir|a)|poe|por|ponha)(?= |$)")
-    private val erase = rule("$PLEASE(?:apag(?:a|ue|ar)|delet[ae]r?|exclu(?:i|ir|a)|remov[ae]r?|remover|tir[ae]r?|risc(?:a|ar|que)|limp[ae]r?|esvazi(?:a|e|ar))(?= |$)")
-    private val clearing = rule("$PLEASE(?:limp|esvazi)")
+    private const val DROP = "(?:apag(?:a|ue|ar|asse)|delet(?:a|e|ar|asse)|exclu(?:i|a|ir|isse)|remov(?:a|e|er|esse)|(?:re)?tir(?:a|e|ar|asse)|risc(?:a|ar|asse)|risque" +
+        "|elimin(?:a|e|ar|asse)|limp(?:a|e|ar|asse)|esvazi(?:a|e|ar|asse)|descart(?:a|e|ar|asse)|cort(?:a|e|ar|asse)|jog(?:a|ue|ar) fora)"
+    private const val WANT = "(?:(?:eu )?(?:quero|queria|preciso|gostaria|tem como|da pra|da para)(?: de)?(?: que)?(?: (?:voce|tu))? )?"
+    private val erase = rule("$PLEASE$WANT$DROP(?= |$)")
+    private val clearing = rule("$PLEASE$WANT(?:limp|esvazi)")
+    private val unwanted = rule("$PLEASE(?:nao (?:quero|preciso|vou querer) mais) (?:d[ae] )?(?=$MY(?:nota|anotacao|lista)(?: |$))")
+    private val polite = rule("(?: (?:por favor|(?:pra|para) mim|jarvis|obrigad[oa]|agora|ta bom|ok))+ *$")
+
+    /** "Na nota compras, apague o leite", "abra a nota compras e apague o leite". */
+    private val before = rule("^ *(?:(?:abr[ae]|abrir|acess[ae]r?|va em|vai em|na|no|da|do|em) )$MY(?:$PAD|$ONE|nota) (?:e )?(?=$DROP(?: |$))")
     private const val MAKE = "(?:cri(?:a|e|ar)|fa(?:z|ca|zer)|tom[ae]r?|comec(?:a|e|ar)|inici[ae]r?|adicion[ae]r?)"
     private val create = rule("$PLEASE(?:$MAKE (?:a )?|abr(?:a|e|ir) (?=uma |nova ))?(?:uma )?(?:nova )?(?:nota|anotacao)(?: nova)?(?= |$)")
     private val createList = rule("$PLEASE$MAKE (?:uma |a )?(?:nova )?$LIST(?: com (.+))? *$")
@@ -229,7 +241,7 @@ object NoteParser {
         "$PLEASE(?:(?:$look) )?(?:tod[oa]s )?(?:$MY$PAD|(?:tudo )?(?:o )?que (?:eu )?(?:anotei|escrevi|ditei|registrei)|$THERE $AT $MY$PAD)$TAIL",
     )
     private val askOne = rule("$PLEASE(?:(?:$read|mostr[ae]r?|ver|abr[ae]|abrir|acess[ae]r?) (?:$THERE $AT )?|$THERE $AT |(?=listas? ))$MY$ONE$TAIL")
-    private val askLast = rule("$PLEASE(?:$read|abr[ae]|abrir) (?:a |minha )?(?:nota|anotacao) *$")
+    private val askLast = rule("$PLEASE(?:$read|abr[ae]|abrir) (?:a |essa |esta )?(?:minha )?(?:nota|anotacao)(?: aberta)? *$")
     private val titles = rule(
         "$PLEASE(?:quais (?:sao )?|quantas |list[ae]r? |(?:mostr|diz|dig|fal)[a-z]* (?=.*titulos))(?:(?:os |as )?titulos d[ae]s? )?(?:(?:as|minhas|todas) )*(?:notas|anotacoes)(?: (?:que )?(?:eu )?(?:tenho|tem|existem|salvas|guardadas|no bloco de notas))* *$",
     )
@@ -258,19 +270,27 @@ object NoteParser {
     private val loose = Regex("^(?:(?:para|pra|e|a|as|no|na|em) )+(?=(?:$read)\\b)|(?: (?:para|pra|a|as|e|no|na|em|sempre|horario))+$")
 
     private val atEnd = rule(" (?:$AT $MY(?:$PAD|$LIST)|$IN $MY(?:(ultima) (?:nota|anotacao)|(?:nota|anotacao) (?:$LINK )?$TITLE))(?: por favor)? *$")
-    private val fromEnd = rule(" (?:da|do|das|dos|de|na|no) $MY(?:$PAD|$ONE) *$")
+    private val fromEnd = rule(" (?:da|do|das|dos|de|na|no|nas|dessa|desta|nessa|nesta|que (?:esta|ta|tem) (?:na|no|nessa)) $MY(?:$PAD|$ONE) *$")
+    private val fromHere = rule(" (?:(?:da|na|dessa|desta|nessa|nesta|que (?:esta|ta|tem) (?:na|nessa)) (?:minha |mesma )?(?:nota|anotacao|lista)|daqui|dai|ali) *$")
+    private val inHere = rule(" (?:na|nessa|nesta) (?:minha |mesma )?(?:nota|anotacao) *$")
+    private val fromStart = rule("^ *(?:da|do|das|dos|de|na|no|nas|dessa|desta|nessa|nesta) $MY(?:(ultima) (?:nota|anotacao)|(?:nota|anotacao) (?:$LINK )?(?=[a-z0-9])|(?=lista ))")
+    private val fromPad = rule("^ *(?:da|do|das|dos|de|na|no|nas|dessa|desta|nessa|nesta) $MY(?:($PAD)|(?:nota|anotacao)(?= (?:o|a|os|as) )) (?=[a-z0-9])")
     private val padStart = rule("^ *$AT $MY$PAD(?: que)?(?= |$)")
     private val lastStart = rule("^ *$IN (?:minha )?ultima (?:nota|anotacao)(?: que)?(?= |$)")
     private val listStart = rule("^ *$AT $MY(listas?(?: d[aeo]s? [a-z0-9]+)?)(?: que)?(?= |$)")
     private val noteStart = rule("^ *$IN $MY(?:nota|anotacao) (?:$LINK )?(?=[a-z0-9])")
     private val lead = rule("^ *(?:(?:ai|para mim|pra mim|por favor|(?:uma |a )?(?:nota|anotacao)|o seguinte|que|dizendo|sobre) )+")
     private val leadOnly = rule("^ *(?:ai|para mim|pra mim|por favor|(?:uma |a )?(?:nota|anotacao)|o seguinte|que|isso|o que eu (?:ditar|falar|disser)|uma coisa|uns itens)(?: (?:para mim|pra mim|por favor|ai|que|o que eu (?:ditar|falar|disser)))* *$")
-    private val everything = rule("^ *(?:(?:tod[oa]s )?$MY$PAD|tudo(?: $AT $MY$PAD)?|(?:tudo )?(?:o )?que (?:eu )?(?:anotei|escrevi|ditei)|tod[oa]s (?:os itens|as notas) $AT $MY$PAD) *$")
-    private val content = rule("^ *(?:tudo|(?:todo )?o (?:texto|conteudo|corpo)|tod[oa]s (?:os|as) (?:itens|linhas)) *$")
+    private val everything = rule("^ *(?:(?:tod[oa]s )?$MY$PAD|tudo(?: $AT $MY$PAD)?|(?:tudo )(?:o )?que (?:eu )?(?:anotei|escrevi|ditei)|tod[oa]s (?:os itens|as notas) $AT $MY$PAD) *$")
+    private val justNow = rule("^ *(?:o )?que (?:eu )?(?:acabei de )?(?:anotei|escrevi|ditei|anotar|escrever|ditar) *$")
+    private val content = rule("^ *(?:tudo(?: (?:o )?que (?:esta|ta|tem|foi)(?: (?:escrito|anotado))?)?|(?:todo )?o (?:texto|conteudo|corpo)(?: todo| inteiro)?|tod[oa]s (?:os|as) (?:itens|linhas|coisas)) *$")
     private val whole = rule("^ *$MY(?:toda (?:a )?)?$ONE *$")
     private val bareLast = rule("^ *(?:a )?ultima *$")
-    private val bare = rule("^ *$MY(?:nota|anotacao) *$")
-    private val lastItem = rule("^ *(?:o ultimo item|a ultima linha) *$")
+    private val bare = rule("^ *(?:(?:o|a|essa|esta|minha) )?(?:minha |mesma )?(?:nota|anotacao)(?: (?:toda|inteira|aberta))? *$")
+    private const val PIECE = "(?:item|itens|linha|frase|palavra|parte|trecho|texto|produto|coisa|negocio|registro)"
+    private val ordinal = rule("^ *(?:(?:o|a) )?(?:(primeir|segund|terceir|quart|quint|sext|setim|oitav|non|decim|penultim|ultim)[oa] $PIECE|$PIECE (?:numero )?([0-9]{1,2}|$COUNT)) *$")
+    private val piece = rule("^ *(?:(?:o|a|os|as|ess[ea]) )?(?:$PIECE )(?:(?:que (?:fala|diz|tem|esta escrito|ta escrito)|escrit[oa]|chamad[oa]|onde (?:diz|fala|tem))(?: (?:de|do|da|sobre))? |(?:d[aeo]s?|sobre|com) )?(?=[a-z0-9])")
+    private val that = rule("^ *(?:isso|isto|ess[ea]|aquilo|ess[ea] $PIECE) *$")
 
     private val music = rule("listas? de (?:reproducao|musicas?|transmissao)|playlist")
     private val message = rule("^ *(?:uma? |o )?(?:mensagem|email|e mail|zap|whatsapp|texto|poema|historia|resposta|carta)(?= |$)")
@@ -283,20 +303,19 @@ object NoteParser {
         if (music.containsMatchIn(text.soft)) return null
         val known = titles.map(Notes::key).toSet()
         val one = askOne.find(text.soft)?.let { match -> one(match) { text.part(it) } to match }
+        removal(spoken, titles)?.let { return it }
         // "Leia a nota Reunião das 10h" é um título, não um horário para ler.
         if (one == null || Notes.key(one.first) !in known) timed(spoken, now)?.let { return it }
         if (this.titles.matches(text.soft)) return NoteOrder.Titles
         text.take(openWrite)
         val opens = opening.containsMatchIn(text.soft)
         ask.find(text.soft)?.let { return reading(null, opens, it) }
-        if (askLast.matches(text.soft)) return if (opens) NoteOrder.Open(LAST) else NoteOrder.Read(LAST)
+        if (askLast.matches(text.soft)) return if (opens) NoteOrder.Open(HERE) else NoteOrder.Read(HERE)
         createList.find(text.soft)?.let { match ->
             return NoteOrder.Write(tidy(text.part(match.groups[1]!!.range)), match.groups[2]?.let { tidy(text.part(it.range)) }, new = true)
         }
         if (text.take(create) != null) return create(text)
         one?.let { (name, match) -> return reading(name, opens, match) }
-        val clears = clearing.containsMatchIn(text.soft)
-        if (text.take(erase) != null) return erase(text, clears)
         val writes = text.take(write) != null
         if (!writes && text.take(put) == null) return null
         val place = place(text, titles)
@@ -354,28 +373,101 @@ object NoteParser {
         return NoteOrder.ReadAt(one(match) { text.original.substring(it) }, at)
     }
 
-    private fun erase(text: Said, clears: Boolean): NoteOrder? {
-        if (text.soft.isBlank()) return null
+    /** Pedidos para apagar que falam de notas. */
+    private fun removal(spoken: String, titles: List<String>): NoteOrder? {
+        val text = Said(spoken)
+        text.take(polite)
+        if (stopReading.containsMatchIn(text.soft)) return null
+        if (text.take(unwanted) != null) {
+            return if (bare.matches(text.soft)) NoteOrder.Erase(HERE) else whole.find(text.soft)?.let { match -> NoteOrder.Erase(one(match) { text.part(it) }) }
+        }
+        val place = before.find(text.soft)?.let { match ->
+            val pad = Regex("$PAD ").containsMatchIn(match.value) && match.groups.drop(1).all { it == null }
+            val name = if (match.groups.drop(1).any { it != null }) one(match) { text.part(it) } else if (pad) "" else HERE
+            text.cut(match.range)
+            name
+        }
+        val clears = clearing.containsMatchIn(text.soft)
+        if (text.take(erase) == null) return null
+        if (place != null) return if (text.soft.isBlank()) null else cut(place.ifEmpty { null }, text)
+        return erase(text, clears, titles)
+    }
+
+    private fun erase(text: Said, clears: Boolean, titles: List<String>): NoteOrder? {
+        if (text.soft.isBlank() || agenda.containsMatchIn(text.soft)) return null
         if (everything.matches(text.soft)) return NoteOrder.Erase(all = true)
         if (bareLast.matches(text.soft)) return NoteOrder.Erase(LAST)
-        if (bare.matches(text.soft)) return NoteOrder.Erase()
+        if (justNow.matches(text.soft)) return NoteOrder.Erase(LAST, line = -1)
+        if (bare.matches(text.soft)) return NoteOrder.Erase(HERE, clear = clears)
+        // "Da nota compras o leite": o lugar veio antes.
+        start(text, titles)?.let { return cut(it, text) }
+        if (text.take(fromPad) != null) return cut(null, text)
         whole.find(text.soft)?.let { match -> return NoteOrder.Erase(one(match) { text.part(it) }, clear = clears) }
-        val match = fromEnd.find(text.soft) ?: return null
-        val pad = match.groups.drop(1).all { it == null }
-        val note = if (pad) null else one(match) { text.part(it) }
-        text.cut(match.range)
-        return when {
-            pad -> NoteOrder.Erase(if (lastItem.matches(text.soft)) LAST else tidy(without(text.original)))
-            lastItem.matches(text.soft) -> NoteOrder.Erase(note, last = true)
-            content.matches(text.soft) -> NoteOrder.Erase(note, clear = true)
-            else -> NoteOrder.Erase(note, tidy(without(text.original)))
+        // Com vários "de", vale o maior título que existe: "leite da nota compras da casa".
+        fromEnd.find(text.soft)?.let { match ->
+            val note = if (match.groups.drop(1).all { it == null }) null else one(match) { text.part(it) }
+            text.cut(match.range)
+            return cut(note, text)
         }
+        if (text.take(fromHere) != null) return cut(HERE, text)
+        return null
     }
+
+    /** O título em "da nota compras o leite". Só vale se sobrar o que apagar. */
+    private fun start(text: Said, titles: List<String>): String? {
+        val match = fromStart.find(text.soft) ?: return null
+        val from = match.range.last + 1
+        if (match.groups[1] != null) return LAST.also { text.cut(match.range) }
+        val article = Regex(" +(?=(?:o|a|os|as|tudo|primeir[oa]|ultim[oa]|item|palavra|linha) )| +(?=tudo *$)").find(text.soft, from)
+        val range = known(text, from, titles) ?: from until (article?.range?.first ?: Regex("[,:]").find(text.original, from)?.range?.first ?: return null)
+        if (range.isEmpty() || text.soft.substring(range.last + 1).isBlank()) return null
+        val name = tidy(text.part(range))
+        text.cut(0..range.last)
+        return name
+    }
+
+    /** O que apagar dentro de [note]: uma linha pelo número, tudo ou o que foi dito. */
+    private fun cut(note: String?, text: Said): NoteOrder? {
+        if (content.matches(text.soft)) return if (note == null) NoteOrder.Erase(all = true) else NoteOrder.Erase(note, clear = true)
+        if (that.matches(text.soft)) return NoteOrder.Erase(note ?: HERE, line = -1)
+        ordinal.find(text.soft)?.let { match ->
+            val (name, number) = match.destructured
+            val at = if (name.isEmpty()) ClockParser.number(number) else when (name) {
+                "ultim" -> -1
+                "penultim" -> -2
+                else -> ORDINALS.indexOf(name) + 1
+            }
+            if (at != null && at != 0) return NoteOrder.Erase(note ?: HERE, line = at)
+        }
+        text.take(piece)
+        val said = tidy(without(text.original)) ?: return null
+        return NoteOrder.Erase(note, said)
+    }
+
+    /** "Apague o leite", sem dizer que é de uma nota: só vale se nada mais entendeu o pedido. */
+    fun looseErase(spoken: String): NoteOrder.Erase? {
+        val text = Said(spoken)
+        text.take(polite)
+        if (text.take(erase) == null || text.soft.isBlank() || agenda.containsMatchIn(text.soft)) return null
+        return cut(null, text) as? NoteOrder.Erase
+    }
+
+    private val ORDINALS = listOf("primeir", "segund", "terceir", "quart", "quint", "sext", "setim", "oitav", "non", "decim")
+    private val undo = Regex(
+        "(?:nao |opa |ops )?(?:apag\\w+|tir[ae]|remov[ae]|delet[ae]|exclu[ai]|desfa[cz]\\w*|risca|cancel[ae])(?: (?:isso|ess[ea]|est[ea]|(?:o|a) ultim[oa]|o que eu (?:disse|falei)|ess[ea] ultim[oa]))(?: $PIECE)?(?: (?:ai|por favor))?",
+    )
+
+    /** No meio de um ditado, "apague isso" tira a última frase em vez de ser escrito. */
+    fun undoes(spoken: String) = undo.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
 
     private fun without(text: String) = text.replace(Regex("^ *(?:o|a|os|as) +", RegexOption.IGNORE_CASE), "")
 
     /** Tira "na nota Viagem" do texto. Vazio quer dizer o bloco de notas, sem dizer qual. */
     private fun place(text: Said, titles: List<String>): String? {
+        inHere.find(text.soft)?.let { match ->
+            text.cut(match.range)
+            return HERE
+        }
         atEnd.find(text.soft)?.takeIf { text.soft.substring(0, it.range.first).isNotBlank() }?.let { match ->
             val (list, last, title) = match.groups.drop(1)
             val name = if (last != null) LAST else (list ?: title)?.let { tidy(text.part(it.range)) }.orEmpty()
@@ -431,8 +523,10 @@ object NoteParser {
     /** Separa "leite, ovos e pão" quando é para uma lista. */
     fun items(text: String): List<String> = text.split(split).mapNotNull(::tidy)
 
+    fun capital(text: String) = text.replaceFirstChar { it.titlecase(BRAZIL) }
+
     /** A primeira letra maiúscula, sem a pontuação solta das pontas. */
-    fun tidy(text: String): String? = text.trim(' ', ',', ':', ';', '.', '-').replaceFirstChar { it.titlecase(BRAZIL) }.ifEmpty { null }
+    fun tidy(text: String): String? = text.trim(' ', ',', ':', ';', '.', '-').let(::capital).ifEmpty { null }
 
     private val done = Regex(
         "(?:(?:e )?(?:pronto|terminei|acabou|acabei|fim|e so|so|encerr\\w+|finaliz\\w+|pode (?:parar|encerrar|fechar)|para de anotar|por enquanto e so|mais nada|e isso))(?: (?:isso|obrigad[oa]|valeu|por hoje|mesmo|jarvis|por enquanto))*",
@@ -442,13 +536,24 @@ object NoteParser {
         done.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
 
     private val keep = Regex("\\b(?:nao|nunca|deix\\w+|esque\\w+|nada|nem|negativo|pare|mant[eh]\\w*|cancel\\w*)\\b")
-    private val yes = Regex("\\b(?:sim|pode|isso|confirm\\w*|ok|okay|claro|certo|perfeito|beleza|positivo|exat\\w+|apag\\w+)\\b")
+    private val yes = Regex("\\b(?:sim|pode|isso|confirm\\w*|ok|okay|claro|certo|perfeito|beleza|positivo|exat\\w+|apag\\w+|remov\\w+|tir[ae]\\w*|delet\\w+|exclu\\w+|aham|uhum|certeza|quero|manda)\\b")
 
     /** Verdadeiro só com um sim claro; na dúvida, "não" vence. */
     fun confirmsErase(spoken: String): Boolean? {
         val folded = AppointmentParser.fold(spoken)
         return if (keep.containsMatchIn(folded)) false else if (yes.containsMatchIn(folded)) true else null
     }
+
+    private val entire = Regex("\\b(?:inteir\\w+|tod[oa]|tudo|linha|frase|item)\\b")
+    private val only = Regex("\\b(?:so|somente|apenas|palavra)\\b")
+
+    /** Resposta a "só isso ou a frase inteira?": verdadeiro para a frase inteira. */
+    fun wantsWhole(spoken: String, said: String): Boolean? {
+        val folded = AppointmentParser.fold(spoken)
+        return if (entire.containsMatchIn(folded)) true else if (only.containsMatchIn(folded) || AppointmentParser.fold(said) in folded) false else null
+    }
+
+    fun refuses(spoken: String) = keep.containsMatchIn(AppointmentParser.fold(spoken))
 
     /** O texto como veio e uma cópia sem acentos nem pontuação, com os mesmos índices. */
     private class Said(spoken: String) {

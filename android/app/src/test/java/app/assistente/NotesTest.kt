@@ -4,6 +4,7 @@ import app.assistente.NoteOrder.Erase
 import app.assistente.NoteOrder.Open
 import app.assistente.NoteOrder.Read
 import app.assistente.NoteOrder.Write
+import app.assistente.NoteParser.HERE
 import app.assistente.NoteParser.LAST
 import java.io.File
 import java.nio.file.Files
@@ -91,7 +92,7 @@ class NotesTest {
         check("leia a nota Reunião das 10h", Read("Reunião das 10h"), "Reunião das 10h")
         check("o que está escrito na nota viagem", Read("Viagem"))
         check("leia a última nota", Read(LAST))
-        check("leia a nota", Read(LAST))
+        check("leia a nota", Read(HERE))
         check("leia a lista de compras", Read("Lista de compras"))
         check("O que tem na lista do mercado?", Read("Lista do mercado"))
         check("lista de compras", Read("Lista de compras"))
@@ -111,15 +112,68 @@ class NotesTest {
         check("apague a lista de compras", Erase("Lista de compras"))
         check("tire o leite da lista de compras", Erase("Lista de compras", "Leite"))
         check("apague protetor solar da nota viagem", Erase("Viagem", "Protetor solar"))
-        check("apague o último item da lista de compras", Erase("Lista de compras", last = true))
+        check("apague o último item da lista de compras", Erase("Lista de compras", line = -1))
         check("limpe a lista de compras", Erase("Lista de compras", clear = true))
         check("limpe a nota viagem", Erase("Viagem", clear = true))
         check("apague tudo da nota viagem", Erase("Viagem", clear = true))
         listOf("apague todas as notas", "apague tudo do bloco de notas", "limpe o bloco de notas").forEach { check(it, Erase(all = true)) }
-        check("apague a nota", Erase())
+        check("apague a nota", Erase(HERE))
         assertEquals(true, NoteParser.confirmsErase("pode apagar"))
         listOf("não", "não apaga", "pode deixar", "cancela").forEach { assertEquals(it, false, NoteParser.confirmsErase(it)) }
         assertEquals(null, NoteParser.confirmsErase("batata"))
+    }
+
+    @Test
+    fun `apagar dito de outros jeitos`() {
+        listOf("remova leite da nota compras", "retire o leite da nota compras", "elimine o leite da nota compras", "apague o item leite da nota compras",
+            "apague a palavra leite da nota compras", "remova a linha leite da nota compras", "apague a parte que fala do leite na nota compras",
+            "apague da nota compras o leite", "na nota compras apague o leite", "abra a nota compras e apague o leite", "remova o leite da nota de compras",
+            "gostaria que você removesse o leite da nota compras", "você pode remover o leite da nota compras pra mim", "Tira o leite da nota Compras, por favor.",
+        ).forEach { check(it, Erase("Compras", "Leite"), "Compras", "Viagem") }
+        listOf("preciso que você apague a nota compras", "pode apagar a nota compras pra mim", "apague a nota compras por favor", "apague a nota que se chama compras",
+            "jogue fora a nota compras", "não quero mais a nota compras", "eu quero apagar a nota compras",
+        ).forEach { check(it, Erase("Compras"), "Compras", "Viagem") }
+        check("tire da lista de compras o leite", Erase("Lista de compras", "Leite"))
+        check("apague leite e ovos da nota compras", Erase("Compras", "Leite e ovos"), "Compras")
+        check("apague tudo que está na nota compras", Erase("Compras", clear = true), "Compras")
+        check("apague a primeira linha da nota compras", Erase("Compras", line = 1), "Compras")
+        check("remova o segundo item da nota compras", Erase("Compras", line = 2), "Compras")
+        check("apague essa nota", Erase(HERE))
+        check("remova o leite da minha nota", Erase(HERE, "Leite"))
+        check("remova leite do bloco de notas", Erase(text = "Leite"))
+        check("apague o que eu escrevi", Erase(LAST, line = -1))
+        assertEquals(Erase(text = "Leite"), NoteParser.looseErase("remova o leite, por favor"))
+        assertEquals(Erase(HERE, line = -1), NoteParser.looseErase("apague a última linha"))
+        assertEquals(Erase(HERE, line = -1), NoteParser.looseErase("apague isso"))
+        assertEquals(null, NoteParser.looseErase("que horas são"))
+        listOf("apague isso", "apaga a última frase", "tira isso", "não, apaga isso").forEach { assertTrue(it, NoteParser.undoes(it)) }
+        listOf("apagar o quadro da sala", "tirar o lixo", "remover os pontos na quinta").forEach { assertFalse(it, NoteParser.undoes(it)) }
+        assertEquals(true, NoteParser.wantsWhole("a frase inteira", "leite"))
+        assertEquals(false, NoteParser.wantsWhole("só leite", "leite"))
+        assertEquals(null, NoteParser.wantsWhole("sim", "leite"))
+    }
+
+    @Test
+    fun `tira so o pedaco pedido`() {
+        fun note(body: String) = Note(1, "Compras", body, 0)
+        fun cut(body: String, said: String, whole: Boolean = true) =
+            NoteEdit.find(note(body), said).single().let { NoteEdit.without(it, if (whole) it.part else it.exact) }
+        assertEquals("Ovos", cut("Leite\nOvos", "leite"))
+        assertEquals("Leite, pão", cut("Leite, ovos, pão", "os ovos"))
+        assertEquals("Leite e pão", cut("Leite, ovos e pão", "ovos"))
+        assertEquals("Ovos e pão", cut("Leite, ovos e pão", "leite"))
+        assertEquals("Leite, ovos", cut("Leite, ovos e pão", "pão"))
+        assertEquals("Pão", cut("Leite, ovos e pão", "leite e ovos"))
+        assertEquals("singular e plural", "Pão", cut("Ovos\nPão", "ovo"))
+        assertEquals("Comprar para a Ana", cut("Comprar leite para a Ana", "leite", whole = false))
+        assertFalse(NoteEdit.find(note("Comprar leite para a Ana"), "leite").single().sure)
+        assertEquals("a linha exata ganha", "Pão de leite", cut("Leite\nPão de leite", "leite"))
+        assertEquals(2, NoteEdit.find(note("Pão de leite\nDoce de leite"), "leite").size)
+        assertEquals(0, NoteEdit.find(note("Leite"), "café").size)
+        assertEquals("número não se confunde", 0, NoteEdit.find(note("Sala 12345"), "12346").size)
+        assertEquals("Ovos" to "Leite\n\nPão", NoteEdit.line(note("Leite\n\nOvos\nPão"), 2))
+        assertEquals("Pão", NoteEdit.line(note("Leite\nPão"), -1)!!.first)
+        assertEquals(null, NoteEdit.line(note("Leite"), 3))
     }
 
     @Test
@@ -151,7 +205,6 @@ class NotesTest {
         assertEquals(0, notes.find("dentista").size)
         assertEquals("nota Trocar o óleo", loose.called)
         assertEquals("lista de compras", list.called)
-        assertEquals(listOf("Leite"), Notes.match(list.lines, "leite"))
         assertEquals("Lista de compras:\nLeite.\nPão de leite.", Notes.describe(listOf(list)))
         assertEquals("2 notas.\nLista de compras:\nLeite.\nPão de leite.\nSem título:\nTrocar o óleo.", Notes.describe(listOf(list, loose)))
         assertEquals("Ideias, sem texto.", Notes.describe(listOf(notes.put("Ideias", ""))))

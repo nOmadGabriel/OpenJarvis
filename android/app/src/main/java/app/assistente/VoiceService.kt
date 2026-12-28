@@ -300,7 +300,9 @@ class VoiceService : Service() {
         }
         if (text == null) return say(Transcriber.explain(error), Status.Scene.TALK)
         val titles = runCatching { notes.all().map { it.title } }.getOrDefault(emptyList())
-        val command = CommandParser.parse(text, titles = titles)
+        val command = CommandParser.parse(text, titles = titles).let { found ->
+            if (found is Command.Unknown) NoteParser.looseErase(text)?.let { Command.Note(it) } ?: found else found
+        }
         if (locked() && !allowedLocked(command)) {
             remember(text, "Pediu para desbloquear")
             return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
@@ -532,12 +534,16 @@ class VoiceService : Service() {
     }
 
     /** Cada fala vira uma linha, já gravada, até a pessoa dizer "pronto" ou se calar. */
-    private fun dictate(title: String, note: Note?, prompt: String, count: Int = 0, silent: Boolean = false): Unit = say(prompt, Status.Scene.TALK) {
+    private fun dictate(title: String, note: Note?, prompt: String, count: Int = 0, silent: Boolean = false, before: Note? = null): Unit = say(prompt, Status.Scene.TALK) {
         hear { text, error ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             when {
                 locked() && !prefs.writeNotesLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
-                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", count, silent = true)
+                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", count, silent = true, before)
+                text != null && count > 0 && note != null && NoteParser.undoes(text) -> runCatching {
+                    if (before == null) return@runCatching dictate(title, note, "Só consigo apagar a última frase. O que mais?", count)
+                    dictate(title, notes.put(note.title, before.body, note.id), "Apaguei. O que mais?", count)
+                }.onFailure(::notesFailed)
                 text == null || NoteParser.endsDictation(text) -> runCatching {
                     // Só o título também vale: a nota fica pronta para completar depois.
                     val saved = note ?: if (title.isEmpty()) null else notes.put(title, "")
@@ -554,7 +560,7 @@ class VoiceService : Service() {
                 else -> runCatching {
                     val lines = if (Note.isList(title)) NoteParser.items(text) else listOfNotNull(NoteParser.tidy(text))
                     val saved = if (note != null) notes.append(note, lines) else notes.put(title, lines.joinToString("\n"))
-                    dictate(title, saved, "Anotei. O que mais?", count + lines.size)
+                    dictate(title, saved, "Anotei. O que mais?", count + lines.size, before = note ?: saved.copy(body = ""))
                 }.onFailure(::notesFailed)
             }
         }
@@ -622,24 +628,94 @@ class VoiceService : Service() {
                 notes.remove(all)
             }
         }
-        val note = pick(order.note ?: return say("Diga qual. Por exemplo: apague a nota viagem.", Status.Scene.TALK), asked) ?: return
-        if (order.clear) {
-            if (note.lines.isEmpty()) return say("A ${note.called} já está sem texto.", Status.Scene.TALK)
-            return confirmErase("Isso apaga todo o texto da ${note.called}. Posso apagar?", asked, "Limpou uma nota") { notes.put(note.title, "", note.id) }
-        }
-        if (order.text == null && !order.last) {
-            return confirmErase("Vou apagar a ${note.called}, inteira. Posso?", asked, "Apagou uma nota") { notes.remove(listOf(note)) }
-        }
-        val found = if (order.last) note.lines.takeLast(1) else Notes.match(note.lines, order.text!!)
-        when (found.size) {
-            0 -> say("Não encontrei ${order.text ?: "nenhum item"} na ${note.called}.", Status.Scene.TALK)
-            1 -> confirmErase("${found[0].trimEnd('.')}, da ${note.called}. Posso apagar?", asked, "Apagou uma linha de uma nota") {
-                val lines = (notes.get(note.id) ?: note).body.lines().toMutableList()
-                lines.removeAt(lines.lastIndexOf(found[0]).also { check(it >= 0) { "a linha mudou" } })
-                notes.put(note.title, lines.joinToString("\n"), note.id)
+        val said = order.text
+        if (order.note == null && said != null) return eraseAnywhere(said, asked)
+        val note = pick(order.note ?: NoteParser.HERE, asked) ?: return
+        when {
+            order.clear && note.lines.isEmpty() -> say("A ${note.called} já está sem texto.", Status.Scene.TALK)
+            order.clear -> confirmErase("Isso apaga todo o texto da ${note.called}. Posso apagar?", asked, "Limpou uma nota") { rewrite(note, "") }
+            order.line != null -> {
+                val (line, left) = NoteEdit.line(note, order.line)
+                    ?: return say("A ${note.called} não tem essa linha.", Status.Scene.TALK)
+                confirmErase("${line.trimEnd('.')}, da ${note.called}. Posso apagar?", asked, "Apagou uma linha de uma nota") { rewrite(note, left) }
             }
-            else -> say("Encontrei ${found.size} com ${order.text}: ${found.take(3).joinToString("; ")}. Peça de novo, dizendo mais palavras.", Status.Scene.TALK)
+            said == null -> confirmErase("Vou apagar a ${note.called}, inteira. Posso?", asked, "Apagou uma nota") { notes.remove(listOf(note)) }
+            else -> {
+                val spots = spots(listOf(note), said)
+                // "Da nota" pode ser outra, se nenhuma estiver aberta na tela.
+                if (spots.isEmpty() && order.note == NoteParser.HERE && Notes.open == null) return eraseAnywhere(said, asked)
+                if (spots.isNotEmpty()) return eraseSpots(spots, said, asked)
+                val some = note.lines.take(3).joinToString("; ") { it.trimEnd('.') }
+                say("Não encontrei $said na ${note.called}. " + if (some.isEmpty()) "Ela está sem texto." else "Nela está escrito: $some.", Status.Scene.TALK)
+            }
         }
+    }
+
+    /** O que foi dito ou, em "leite e ovos", cada parte. Cada lista interna são os lugares possíveis de uma parte. */
+    private fun spots(where: List<Note>, said: String): List<List<NoteEdit.Spot>> {
+        val whole = where.flatMap { NoteEdit.find(it, said) }
+        if (whole.isNotEmpty()) return listOf(whole)
+        val each = NoteParser.items(said)
+        if (each.size < 2) return emptyList()
+        return each.map { one -> where.flatMap { NoteEdit.find(it, one) } }.takeIf { all -> all.none { it.isEmpty() } }.orEmpty()
+    }
+
+    /** "Apague o leite", sem dizer de qual nota. */
+    private fun eraseAnywhere(said: String, asked: String) {
+        val all = notes.all()
+        val titled = all.filter { it.title.isNotEmpty() && Notes.key(it.title) == Notes.key(said) }
+        val spots = if (titled.size == 1) emptyList() else spots(listOfNotNull(Notes.open?.let(notes::get)), said).ifEmpty { spots(all, said) }
+        if (spots.isNotEmpty()) return eraseSpots(spots, said, asked)
+        val note = titled.singleOrNull() ?: notes.find(said).singleOrNull()
+            ?: return say("Não encontrei $said nas suas notas. Diga, por exemplo: apague leite da nota compras.", Status.Scene.TALK)
+        confirmErase("Vou apagar a ${note.called}, inteira. Posso?", asked, "Apagou uma nota") { notes.remove(listOf(note)) }
+    }
+
+    private fun eraseSpots(spots: List<List<NoteEdit.Spot>>, said: String, asked: String) {
+        spots.firstOrNull { it.size > 1 }?.let { many ->
+            val names = many.take(3).joinToString("; ") { "${it.partText}, na ${it.note.called}" }
+            return say("Encontrei ${many.size}: $names. Peça de novo, dizendo mais palavras ou o título da nota.", Status.Scene.TALK)
+        }
+        val found = spots.map { it[0] }
+        val one = found.singleOrNull()
+        if (one != null && !one.sure) return askHowMuch(one, asked)
+        val names = found.joinToString(" e ") { it.partText }
+        confirmErase("$names, da ${found[0].note.called}. Posso apagar?", asked, "Apagou parte de uma nota") {
+            if (one != null) return@confirmErase rewrite(one.note, NoteEdit.without(one, one.part))
+            // Procura cada parte de novo, porque a anterior já mudou o texto.
+            NoteParser.items(said).zip(found).forEach { (item, spot) ->
+                val now = checkNotNull(notes.get(spot.note.id)) { "a nota sumiu" }
+                val at = NoteEdit.find(now, item).single()
+                rewrite(now, NoteEdit.without(at, at.part))
+            }
+        }
+    }
+
+    /** O que foi dito está no meio de uma frase: apaga só isso ou ela toda? */
+    private fun askHowMuch(spot: NoteEdit.Spot, asked: String, again: Boolean = false): Unit =
+        say("${if (again) "Não entendi. " else ""}Na ${spot.note.called} está escrito: ${spot.partText}. Apago só ${spot.exactText} ou a frase inteira?", Status.Scene.TALK) {
+            hear { text, _ ->
+                Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                val whole = text?.let { NoteParser.wantsWhole(it, spot.exactText) }
+                when {
+                    locked() -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                    text != null && NoteParser.refuses(text) -> say("Tudo bem, não apaguei.", Status.Scene.TALK)
+                    whole == null && !again -> askHowMuch(spot, asked, again = true)
+                    whole == null -> say("Tudo bem, não apaguei.", Status.Scene.TALK)
+                    else -> runCatching {
+                        rewrite(spot.note, NoteEdit.without(spot, if (whole) spot.part else spot.exact))
+                        remember(asked, "Apagou parte de uma nota")
+                        say("Pronto, apaguei ${if (whole) "a frase" else spot.exactText}.", Status.Scene.TALK)
+                    }.onFailure(::notesFailed)
+                }
+            }
+        }
+
+    /** Troca o texto, se a nota não mudou desde que a pessoa pediu. */
+    private fun rewrite(note: Note, body: String) {
+        val now = checkNotNull(notes.get(note.id)) { "a nota sumiu" }
+        check(now.body == note.body) { "a nota mudou" }
+        notes.put(now.title, body, now.id)
     }
 
     private fun confirmErase(question: String, asked: String, did: String, again: Boolean = false, act: () -> Unit): Unit = say(question, Status.Scene.TALK) {

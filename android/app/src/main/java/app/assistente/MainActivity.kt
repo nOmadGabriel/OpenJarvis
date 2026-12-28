@@ -168,6 +168,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         keepNote()
+        Notes.open = null
         main.removeCallbacks(tick)
         speaker?.shutdown()
         speaker = null
@@ -191,6 +192,7 @@ class MainActivity : Activity() {
     private fun show(next: Screen) {
         keepNote()
         keepNote = {}
+        Notes.open = null
         screen = next
         update = {}
         ui = Ui(this, prefs)
@@ -616,6 +618,7 @@ class MainActivity : Activity() {
         update = {
             // Um segundo de cada vez, para não gravar a cada letra.
             if (++ticks % 4 == 0) keepNote()
+            Notes.open = noteId
             if (Notes.version to Recitals.version != seen && kept == now()) {
                 show(if (noteId != null && notes.get(noteId!!) == null) Screen.NOTES else Screen.NOTE)
             }
