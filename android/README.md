@@ -57,6 +57,10 @@ O APK sai em `app/build/outputs/apk/debug/`. O build baixa os modelos de ativaç
 O controle usa os comandos de mídia do Android. A API do Spotify não é usada porque a
 [política deles](https://developer.spotify.com/policy) proíbe controle por voz.
 
+O Spotify só toca sozinho quando recebe o endereço exato da música. Para descobrir o endereço, o app envia o nome da música e do
+artista a um catálogo público (Deezer ou iTunes) e ao [ListenBrainz](https://listenbrainz.org), e abre o endereço como um link.
+Sem endereço, abre a busca no Spotify para a pessoa tocar no resultado.
+
 ## Licenças
 
 As letras são a [Nunito](https://github.com/googlefonts/nunito), a Alegreya, a Macondo e a Grandstander, sob a licença

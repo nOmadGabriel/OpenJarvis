@@ -528,9 +528,9 @@ class VoiceService : Service() {
             if (!started) return@play
             val answer = when (result) {
                 SpotifySearch.Result.PLAYING -> return@play finishTurn()
-                SpotifySearch.Result.OPENED -> "Abri a busca no Spotify, mas a música não começou sozinha. Toque no resultado."
+                SpotifySearch.Result.OPENED -> "Abri no Spotify, mas não consegui dar o play. Toque na música para começar."
                 SpotifySearch.Result.UNSURE ->
-                    "Pedi ao Spotify. Para eu conferir e insistir, permita o controle de música em Ajustes, Rever permissões."
+                    "Pedi ao Spotify. Para eu conferir se tocou, permita o controle de música em Ajustes, Rever permissões."
                 SpotifySearch.Result.LOCKED -> "O Spotify não começou com a tela bloqueada. Desbloqueie e peça de novo."
                 SpotifySearch.Result.NOT_ALLOWED -> NOT_ASSISTANT
                 SpotifySearch.Result.NOT_INSTALLED -> "Não consegui abrir o Spotify neste celular."
