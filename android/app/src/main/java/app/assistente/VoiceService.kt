@@ -82,6 +82,11 @@ class VoiceService : Service() {
         }
         when {
             intent?.action == ACTION_TALK -> talk()
+            intent?.action == ACTION_RELOAD -> if (!talking) {
+                notification().let { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, it) }
+                detection?.stop()
+                waitForWakeWord()
+            }
             !talking && detection == null -> waitForWakeWord()
         }
         return START_STICKY
@@ -423,7 +428,7 @@ class VoiceService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("${prefs.name} está ouvindo")
-            .setContentText("Diga “Hey Jarvis”")
+            .setContentText("Diga “${prefs.call}”")
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -485,9 +490,11 @@ class VoiceService : Service() {
             return false
         }
 
-        private fun detector() = WakeWordDetector(
-            asset("melspectrogram.onnx"), asset("embedding_model.onnx"), asset("hey_jarvis_v0.1.onnx"),
-        )
+        private fun detector(): WakeWordDetector {
+            val taught = if (prefs.nameTaught) NameModel.load(NameModel.file(this@VoiceService)) else null
+            val ready = if (taught == null) asset("hey_jarvis_v0.1.onnx") else null
+            return WakeWordDetector(asset("melspectrogram.onnx"), asset("embedding_model.onnx"), ready, taught)
+        }
 
         private fun asset(name: String) = assets.open(name).use { it.readBytes() }
     }
@@ -497,6 +504,7 @@ class VoiceService : Service() {
         private const val CHANNEL = "escuta"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_TALK = "app.assistente.TALK"
+        private const val ACTION_RELOAD = "app.assistente.RELOAD"
         private const val SPEECH_TIMEOUT_MS = 20_000L
         private const val WAIT_ID = "espera"
         private const val RETRY_MS = 3_000L
@@ -504,6 +512,11 @@ class VoiceService : Service() {
         fun start(context: Context) = launch(context, null)
 
         fun talk(context: Context) = launch(context, ACTION_TALK)
+
+        /** Passa a atender pelo chamado atual, se a escuta estiver ligada. */
+        fun reload(context: Context) {
+            if (Status.current.running) launch(context, ACTION_RELOAD)
+        }
 
         fun stop(context: Context) {
             context.stopService(Intent(context, VoiceService::class.java))

@@ -14,6 +14,16 @@ class Prefs(context: Context) {
         get() = prefs.getString("name", null) ?: "Jarvis"
         set(value) = prefs.edit().putString("name", value.trim().ifEmpty { "Jarvis" }).apply()
 
+    /** Nome que a pessoa ensinou com a própria voz. */
+    var taughtName: String?
+        get() = prefs.getString("taughtName", null)
+        set(value) = prefs.edit().putString("taughtName", value).apply()
+
+    val nameTaught get() = name.equals(taughtName, ignoreCase = true)
+
+    /** O que dizer para ele acordar. */
+    val call get() = if (nameTaught) name else "Hey Jarvis"
+
     var skin: Skin
         get() = prefs.getString("skin", null)?.let { name -> Skin.entries.find { it.name == name } } ?: Skin.FUTURIST
         set(value) = prefs.edit().putString("skin", value.name).apply()

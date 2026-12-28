@@ -3,6 +3,7 @@ package app.assistente
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Intent
@@ -28,6 +29,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -66,6 +68,8 @@ class MainActivity : Activity() {
     private var backdrop: Backdrop? = null
     private var voiceCardView: View? = null
     private var speaker: Speaker? = null
+    private var lesson: AlertDialog? = null
+    private var nameChanged: () -> Unit = {}
     private lateinit var steps: List<Step>
     private var screen = Screen.HOME
     private var step = 0
@@ -135,6 +139,7 @@ class MainActivity : Activity() {
         main.removeCallbacks(tick)
         speaker?.shutdown()
         speaker = null
+        lesson?.dismiss()
         super.onPause()
     }
 
@@ -315,7 +320,7 @@ class MainActivity : Activity() {
             }
             hint.text = now.error ?: when (now.stage) {
                 Status.Stage.OFF -> "Toque em Ligar para ele ouvir"
-                Status.Stage.WAITING -> "Diga “Hey Jarvis” ou toque ${words.touch}"
+                Status.Stage.WAITING -> "Diga “${prefs.call}” ou toque ${words.touch}"
                 Status.Stage.LISTENING -> words.listening
                 else -> "Toque ${words.stop} para parar"
             }
@@ -543,13 +548,7 @@ class MainActivity : Activity() {
         addView(skinCard())
         addView(colorCard())
         addView(voiceCard().also { voiceCardView = it })
-        addView(
-            ui.card().apply {
-                addView(ui.heading("Nome do assistente", 18f))
-                addView(nameField(), ui.wide())
-                addView(ui.text("Por enquanto, o chamado continua sendo “Hey Jarvis”.", 14f, color = ui.skin.soft))
-            },
-        )
+        addView(nameCard())
         addView(
             ui.card(14).apply {
                 addView(ui.heading("Com a tela bloqueada", 18f))
@@ -585,6 +584,73 @@ class MainActivity : Activity() {
             show(Screen.SETUP)
         })
         addView(ui.button("Testes e medições") { show(Screen.TESTS) })
+    }
+
+    private fun nameCard(): View = ui.card(12).apply {
+        addView(ui.heading("Nome e chamado", 18f))
+        addView(nameField(), ui.wide())
+        val state = ui.text("")
+        val teach = ui.primary("") { if (hasMicrophone()) teachName() else askPermissions() }
+        val forget = ui.button("Voltar para “Hey Jarvis”", height = 44) {
+            prefs.taughtName = null
+            NameModel.file(context).delete()
+            nameChanged()
+        }
+        addView(state)
+        addView(teach)
+        addView(forget)
+        var call = prefs.call
+        nameChanged = {
+            val taught = prefs.nameTaught
+            state.text = if (taught) {
+                "Para chamar, diga só “${prefs.name}”. Ele aprendeu com a sua voz."
+            } else {
+                "Para chamar, diga “Hey Jarvis”. Para usar só “${prefs.name}”, grave o nome ${NameLesson.TAKES} vezes."
+            }
+            teach.text = if (taught) "Gravar de novo" else "Ensinar “${prefs.name}”"
+            forget.visibility = if (taught) View.VISIBLE else View.GONE
+            if (prefs.call != call) {
+                call = prefs.call
+                VoiceService.reload(this@MainActivity)
+            }
+        }
+        nameChanged()
+    }
+
+    /** A escuta para durante a aula, porque as duas usam o microfone. */
+    private fun teachName() {
+        val name = prefs.name
+        val resume = Status.current.running
+        VoiceService.stop(this)
+        speaker?.stop()
+        fun ask(count: Int, note: String?) = when {
+            count == NameLesson.TAKES -> "Aprendendo. Leva alguns segundos."
+            note != null -> "$note\n\n${count + 1} de ${NameLesson.TAKES}: diga “$name”."
+            count == 0 -> "Fique em um lugar silencioso e fale do seu jeito normal. Espere um instante entre uma vez e outra." +
+                "\n\n1 de ${NameLesson.TAKES}: diga “$name”."
+            else -> "Boa!\n\n${count + 1} de ${NameLesson.TAKES}: diga “$name”."
+        }
+        val dialog = ui.dialog().setTitle("Ensinar o nome").setMessage(ask(0, null)).setNegativeButton("Cancelar", null).create()
+        dialog.setCanceledOnTouchOutside(false)
+        val lesson = NameLesson(applicationContext, { count, note -> dialog.setMessage(ask(count, note)) }) { error ->
+            if (error == null) {
+                prefs.taughtName = name
+                prefs.threshold = 50
+            }
+            dialog.dismiss()
+            if (screen == Screen.SETTINGS) show(Screen.SETTINGS)
+            ui.dialog().setMessage(error ?: "Pronto! Agora é só dizer “$name”.").setPositiveButton("OK", null).show()
+        }
+        dialog.setOnDismissListener {
+            lesson.cancel()
+            this.lesson = null
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (resume) VoiceService.start(this)
+        }
+        this.lesson = dialog
+        dialog.show()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        lesson.start()
     }
 
     private fun agendaCard(): View = ui.card(12).apply {
@@ -863,6 +929,7 @@ class MainActivity : Activity() {
         addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(value: Editable) {
                 prefs.name = value.toString()
+                nameChanged()
             }
 
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit

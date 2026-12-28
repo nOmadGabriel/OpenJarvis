@@ -1,11 +1,11 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.7, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.8, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
 
-- Espera "Hey Jarvis" no próprio aparelho. Com a tela apagada, ainda falta confirmar em celulares reais.
+- Espera "Hey Jarvis" no próprio aparelho, ou só o nome escolhido, depois que a pessoa o grava 5 vezes em Ajustes. Com a tela apagada, ainda falta confirmar em celulares reais.
 - Transcreve a fala em português e responde em voz alta.
 - Entende comandos simples: hora, data, tocar uma busca no Spotify, pausar, continuar, próxima,
   anterior e "que música é essa?".
@@ -33,7 +33,7 @@ Ainda não tem modelo de IA no aparelho, e não remarca nem apaga compromissos.
   baixado, ele pode enviar a fala à internet. A tela mostra qual foi usado.
 - A agenda é lida e gravada pela permissão do Android, sem senha do Google. Com a tela bloqueada, ler
   em voz alta vem desligado.
-- Nenhum áudio é gravado. O histórico guarda só o texto dos últimos 200 pedidos, fica no celular e
+- Nenhum áudio é guardado. As gravações que ensinam o nome viram números e são descartadas em seguida. O histórico guarda só o texto dos últimos 200 pedidos, fica no celular e
   pode ser apagado ou desligado em Ajustes. O acesso a notificações serve só para controlar a música.
 
 ## Compilar
@@ -61,6 +61,9 @@ As vozes são do [Supertonic 3](https://github.com/supertone-inc/supertonic), da
 proíbe usos nocivos, como enganar pessoas. O app baixa o pacote convertido pelo
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e confere o SHA-256. O pacote é aberto com o
 [bzip2](https://central.sonatype.com/artifact/org.itadaki/bzip2), de Matthew Francis, sob a licença MIT.
+
+O arquivo `nome.bin` resume, em números, fala em português do [FLEURS](https://huggingface.co/datasets/google/fleurs), do Google,
+e do [Multilingual Spoken Words](https://mlcommons.org/datasets/multilingual-spoken-words/), da MLCommons, ambos CC BY 4.0. Ele não contém áudio.
 
 Os modelos do [openWakeWord](https://github.com/dscripka/openWakeWord) são CC BY-NC-SA 4.0: só uso
 não comercial. Por isso não ficam no repositório, e o APK gerado não pode ser vendido. Os áudios de
