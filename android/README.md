@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.9, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.10, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -12,6 +12,8 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Marca compromissos no Google Agenda do celular ("marque dentista na quinta às 15h"), sempre com
   confirmação por voz, e lê todos os compromissos de um dia. O "relatório do dia"
   inclui os que já passaram.
+- Remarca e desmarca compromissos ("remarque o dentista para sexta às 16h", "adie a reunião em uma hora", "cancele o dentista"),
+  só com o celular desbloqueado e depois de um "sim". Se o compromisso se repete, muda só o dia pedido.
 - Usa o relógio do celular: marca alarmes ("me acorde amanhã às 6h30", "alarme de segunda a sexta às 7h"), inicia timers, diz qual
   é o próximo alarme e desliga ou adia o que está tocando.
 - Muda o volume da mídia, do alarme e do toque ("aumenta o volume", "volume em 50%", "mudo").
@@ -25,7 +27,7 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Guarda o histórico da conversa.
 - Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
-Ainda não tem modelo de IA no aparelho, e não remarca nem apaga compromissos.
+Ainda não tem modelo de IA no aparelho.
 
 ## Privacidade
 

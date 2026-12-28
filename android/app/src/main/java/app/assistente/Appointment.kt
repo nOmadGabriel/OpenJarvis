@@ -42,7 +42,7 @@ object AppointmentParser {
         "vinte e sete", "vinte e oito", "vinte e nove", "trinta", "trinta e um",
     )
     private val WORD_REGEX = WORDS.map(::Regex)
-    private val NUMBER = "(?:\\d{1,2}|" + WORDS.asReversed().joinToString("|") + ")"
+    internal val NUMBER = "(?:\\d{1,2}|" + WORDS.asReversed().joinToString("|") + ")"
     private val MONTHS = Month.entries.map { fold(it.getDisplayName(TextStyle.FULL, BRAZIL)) }
     private val WEEKDAYS = listOf("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
 
@@ -116,7 +116,7 @@ object AppointmentParser {
         return if (refuse.containsMatchIn(folded)) false else if (accept.containsMatchIn(folded)) true else null
     }
 
-    private fun details(text: Text, now: LocalDateTime, answer: Boolean): Draft {
+    internal fun details(text: Text, now: LocalDateTime, answer: Boolean): Draft {
         var minutes = Draft.DEFAULT_MINUTES
         text.take(duration)?.let { (half, amount, unit, andHalf) ->
             minutes = when {
@@ -199,7 +199,7 @@ object AppointmentParser {
     private fun make(year: Int, month: Int, day: Int?) =
         day?.let { runCatching { LocalDate.of(year, month, it) }.getOrNull() }
 
-    private fun number(said: String): Int? = when {
+    internal fun number(said: String): Int? = when {
         said == "primeiro" -> 1
         said.firstOrNull()?.isDigit() == true -> said.toInt()
         else -> WORD_REGEX.indexOfFirst { it.matches(said) }.takeIf { it >= 0 }
@@ -228,6 +228,16 @@ object AppointmentParser {
             val match = regex.find(folded) ?: return null
             original = tidy(original.replaceRange(match.range, " "))
             return match.groupValues.drop(1)
+        }
+
+        fun change(regex: Regex, with: (MatchResult) -> String) {
+            val match = regex.find(folded) ?: return
+            original = tidy(original.replaceRange(match.range, with(match)))
+        }
+
+        /** Tira o trecho de [from] até antes de [to]. */
+        fun cut(from: Int, to: Int = original.length) {
+            original = tidy(original.replaceRange(from, to, " "))
         }
 
         fun trimTo(regex: Regex) {

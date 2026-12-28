@@ -109,7 +109,7 @@ class MainActivity : Activity() {
             ),
             Step(
                 "Cuidar da sua agenda",
-                "Usa o Google Agenda deste celular para mostrar e marcar compromissos. Nada é marcado sem você confirmar.",
+                "Usa o Google Agenda deste celular para mostrar, marcar, remarcar e desmarcar compromissos. Nada muda sem você confirmar.",
                 "Permitir agenda", R.drawable.ic_today, { agenda.hasAccess() },
             ) { requestPermissions(Agenda.PERMISSIONS, 2) },
             Step(

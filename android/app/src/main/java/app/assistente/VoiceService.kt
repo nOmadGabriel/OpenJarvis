@@ -194,6 +194,7 @@ class VoiceService : Service() {
             return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
         }
         if (command is Command.Schedule) return schedule(command.draft, text)
+        if (command is Command.Reschedule) return reschedule(command.change, text)
         if (command != Command.Cancel) remember(text, summary(command))
         when (command) {
             is Command.Play -> play(command)
@@ -215,7 +216,7 @@ class VoiceService : Service() {
             }
             Command.NextAppointment -> say(withAgenda(::nextAppointment))
             is Command.Search -> research(listOf(Research.Message(true, command.question)))
-            is Command.Schedule -> Unit
+            is Command.Schedule, is Command.Reschedule -> Unit
             is Command.Clock -> askClock(command.order)
             is Command.Volume -> volume(command.order)
             is Command.OpenApp -> openApp(command.name)
@@ -230,7 +231,7 @@ class VoiceService : Service() {
         is Command.Schedule -> prefs.scheduleLocked
         is Command.Clock -> prefs.clockLocked &&
             (command.order !is ClockOrder.StopAlarm && command.order != ClockOrder.StopTimer || clock.ringing())
-        is Command.OpenApp -> false
+        is Command.OpenApp, is Command.Reschedule -> false
         is Command.ReadDay, Command.NextAppointment -> prefs.readAgendaLocked
         else -> prefs.answerLocked
     }
@@ -334,6 +335,52 @@ class VoiceService : Service() {
                 say(step.text, Status.Scene.BOARD)
             }
         }
+    }
+
+    private fun reschedule(change: Change, asked: String) {
+        if (!agenda.hasAccess()) {
+            remember(asked, "Não mudou: sem acesso à agenda")
+            return say(withAgenda { "" }, Status.Scene.TALK)
+        }
+        val dialog = ChangeDialog(change, agenda::between, agenda::hasGuests)
+        followChange(asked) { dialog.open(it) to dialog }
+    }
+
+    private fun followChange(asked: String, next: (LocalDateTime) -> Pair<ChangeDialog.Turn, ChangeDialog>) {
+        // Mudar e apagar só com o celular desbloqueado, mesmo que a tela apague no meio da conversa.
+        if (locked()) {
+            remember(asked, "Não mudou: celular bloqueado")
+            return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+        }
+        val (step, dialog) = runCatching { next(LocalDateTime.now()) }.getOrElse {
+            Log.e(TAG, "Falha ao ler a agenda", it)
+            remember(asked, "Não conseguiu abrir a agenda")
+            return say("Não consegui abrir a agenda.", Status.Scene.TALK)
+        }
+        when (step) {
+            is ChangeDialog.Turn.Ask -> say(step.text, Status.Scene.TALK) {
+                hear { text, _ ->
+                    Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                    followChange(asked) { dialog.answer(text, it) to dialog }
+                }
+            }
+            is ChangeDialog.Turn.Stop -> {
+                remember(asked, "Não mudou a agenda")
+                say(step.text, Status.Scene.TALK)
+            }
+            is ChangeDialog.Turn.Drop -> changed(asked, "Desmarcou", step.text, step.event.title, step.event.start) { agenda.remove(step.event) }
+            is ChangeDialog.Turn.Move ->
+                changed(asked, "Remarcou", step.text, step.event.title, step.start) { agenda.move(step.event, step.start, step.end) }
+        }
+    }
+
+    private fun changed(asked: String, did: String, done: String, title: String, start: LocalDateTime, change: () -> Boolean) {
+        val ok = runCatching(change).onFailure { Log.e(TAG, "Falha ao mudar a agenda", it) }.getOrDefault(false)
+        val moment = start.format(DateTimeFormatter.ofPattern("d/M 'às' H:mm"))
+        remember(asked, if (ok) "$did: $title, $moment" else "Não confirmou a mudança: $title")
+        if (!ok) return say("Não consegui confirmar a mudança. Confira no Google Agenda.", Status.Scene.TALK)
+        Status.update { copy(board = Say.board(title, start).take(2) + did.replace("cou", "cado").lowercase()) }
+        say(done, Status.Scene.BOARD)
     }
 
     private fun askClock(order: ClockOrder) {
@@ -498,6 +545,7 @@ class VoiceService : Service() {
         Command.Cancel -> "Cancelou"
         is Command.ReadDay, Command.NextAppointment -> "Consultou a agenda"
         is Command.Schedule -> "Marcou um compromisso"
+        is Command.Reschedule -> "Mudou um compromisso"
         is Command.Search -> "Pesquisou na internet"
         is Command.Clock -> "Falou com o relógio"
         is Command.Volume -> if (command.order.level == null && command.order.change == null) "Disse o volume" else "Mudou o volume"

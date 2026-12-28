@@ -5,6 +5,7 @@ import java.time.LocalDateTime
 
 sealed interface Command {
     data class Schedule(val draft: Draft) : Command
+    data class Reschedule(val change: Change) : Command
     /** [whole] inclui o que já passou no dia. */
     data class ReadDay(val date: LocalDate, val whole: Boolean = false) : Command
     data object NextAppointment : Command
@@ -129,6 +130,7 @@ object CommandParser {
             if (day.isEmpty()) return Command.ReadDay(now.toLocalDate(), whole)
             AppointmentParser.day(day, now)?.let { return Command.ReadDay(it, whole) }
         }
+        ChangeParser.parse(spoken, now)?.let { return Command.Reschedule(it) }
         AppointmentParser.parse(spoken, now)?.let { return Command.Schedule(it) }
         play.matchEntire(body)?.groups?.get(1)?.let { return song(text.substring(start + it.range.first, start + it.range.last + 1)) }
         open.matchEntire(body)?.groups?.get(1)?.let { group ->

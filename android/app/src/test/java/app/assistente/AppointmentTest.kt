@@ -79,7 +79,7 @@ class AppointmentTest {
             "toca Agenda de Marina", "que horas são", "volta às aulas",
         ).forEach { assertNull(it, AppointmentParser.parse(it, now)) }
         assertEquals(Command.Play("Tempo Perdido", song = "Tempo Perdido"), CommandParser.parse("Coloca a música Tempo Perdido", now))
-        assertTrue(CommandParser.parse("Desmarque o dentista", now) is Command.Unknown)
+        assertTrue(CommandParser.parse("Desmarque o dentista", now) is Command.Reschedule)
     }
 
     @Test

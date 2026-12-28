@@ -54,7 +54,7 @@ class CommandParserTest {
 
     @Test
     fun `o que nao conhece vira desconhecido`() {
-        check(Command.Unknown("Desmarque o dentista"), "Desmarque o dentista")
+        check(Command.Unknown("Confirme o dentista"), "Confirme o dentista")
         check(Command.Unknown("volta às aulas"), "volta às aulas")
         check(Command.Unknown(""), "", "  ")
     }
@@ -75,7 +75,7 @@ class CommandParserTest {
     @Test
     fun `assunto pessoal ou solto nao vai para a internet`() {
         listOf(
-            "Que horas é minha consulta?", "Quando é o meu dentista", "Desmarque o dentista", "que legal", "bom dia",
+            "Que horas é minha consulta?", "Quando é o meu dentista", "Confirme o dentista", "que legal", "bom dia",
             "Fale do meu compromisso de amanhã", "qual é a minha senha do banco",
         ).forEach { assertEquals(it, Command.Unknown(it), CommandParser.parse(it)) }
     }

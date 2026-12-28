@@ -23,7 +23,16 @@ class Agenda(private val context: Context) {
 
     data class Event(
         val id: Long, val title: String, val start: LocalDateTime, val end: LocalDateTime, val allDay: Boolean,
-    )
+        /** Início como está gravado, que identifica o dia dentro de uma repetição. */
+        val begin: Long = 0,
+        val repeats: Boolean = false,
+        /** Se é um dia já alterado de uma repetição, o compromisso que se repete. */
+        val original: Long? = null,
+        /** Falso se outra pessoa criou ou se a agenda é só de leitura. */
+        val mine: Boolean = true,
+    ) {
+        val series get() = original ?: id
+    }
 
     fun hasAccess() = PERMISSIONS.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
@@ -73,6 +82,62 @@ class Agenda(private val context: Context) {
         return resolver.query(uri, arrayOf(Events.TITLE), null, null, null).rows { it.getString(0) } == listOf(title)
     }
 
+    /** Muda o horário e confere na agenda. De um compromisso que se repete, muda só o dia pedido. */
+    fun move(event: Event, start: LocalDateTime, end: LocalDateTime): Boolean {
+        val from = millis(start)
+        val to = millis(end)
+        if (event.repeats) {
+            except(event) {
+                put(Events.DTSTART, from)
+                put(Events.DURATION, "P${(to - from) / 1000}S")
+                put(Events.STATUS, Events.STATUS_CONFIRMED)
+            }
+        } else {
+            val times = ContentValues().apply {
+                put(Events.DTSTART, from)
+                put(Events.DTEND, to)
+            }
+            context.contentResolver.update(uri(event), times, null, null)
+        }
+        return between(start, end).any { it.series == event.series && it.start == start && it.end == end } && !stands(event)
+    }
+
+    /** Tira da agenda e confere. De um compromisso que se repete, tira só o dia pedido. */
+    fun remove(event: Event): Boolean {
+        val canceled = ContentValues().apply { put(Events.STATUS, Events.STATUS_CANCELED) }
+        when {
+            event.repeats -> except(event) { putAll(canceled) }
+            // Apagar um dia alterado traria de volta o dia original da repetição.
+            event.original != null -> context.contentResolver.update(uri(event), canceled, null, null)
+            else -> context.contentResolver.delete(uri(event), null, null)
+        }
+        return !stands(event)
+    }
+
+    fun hasGuests(event: Event): Boolean {
+        val columns = arrayOf(Attendees.ATTENDEE_EMAIL)
+        return context.contentResolver.query(Attendees.CONTENT_URI, columns, "${Attendees.EVENT_ID} = ?", arrayOf("${event.id}"), null)
+            .rows { it.getString(0) }.size > 1
+    }
+
+    private fun except(event: Event, values: ContentValues.() -> Unit) {
+        context.contentResolver.insert(
+            ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, event.id),
+            ContentValues().apply {
+                put(Events.ORIGINAL_INSTANCE_TIME, event.begin)
+                values()
+            },
+        )
+    }
+
+    /** O compromisso ainda está no horário antigo. */
+    private fun stands(event: Event) =
+        between(event.start, maxOf(event.end, event.start.plusMinutes(1))).any { it.series == event.series && it.start == event.start }
+
+    private fun uri(event: Event) = ContentUris.withAppendedId(Events.CONTENT_URI, event.id)
+
+    private fun millis(time: LocalDateTime) = time.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
     fun day(date: LocalDate): List<Event> = between(date.atStartOfDay(), date.plusDays(1).atStartOfDay())
 
     /** Compromissos que tocam o intervalo, em ordem. Deixa de fora os recusados e os de agendas ocultas. */
@@ -86,7 +151,8 @@ class Agenda(private val context: Context) {
         }.build()
         val columns = arrayOf(
             Instances.EVENT_ID, Instances.TITLE, Instances.BEGIN, Instances.END, Instances.ALL_DAY,
-            Instances.SELF_ATTENDEE_STATUS, Instances.STATUS,
+            Instances.SELF_ATTENDEE_STATUS, Instances.STATUS, Instances.RRULE, Instances.ORIGINAL_ID,
+            Instances.IS_ORGANIZER, Instances.CALENDAR_ACCESS_LEVEL,
         )
         return context.contentResolver.query(uri, columns, "${Instances.VISIBLE} = 1", null, null).rows {
             val refused = it.getInt(5) == Attendees.ATTENDEE_STATUS_DECLINED
@@ -96,7 +162,11 @@ class Agenda(private val context: Context) {
             val own = if (allDay) ZoneOffset.UTC else zone
             fun local(column: Int) = Instant.ofEpochMilli(it.getLong(column)).atZone(own).toLocalDateTime()
             val title = it.getString(1)?.takeIf(String::isNotBlank) ?: "Sem título"
-            Event(it.getLong(0), title, local(2), local(3), allDay)
+            val writable = it.isNull(10) || it.getInt(10) >= Calendars.CAL_ACCESS_CONTRIBUTOR
+            Event(
+                it.getLong(0), title, local(2), local(3), allDay, it.getLong(2), !it.getString(7).isNullOrEmpty(),
+                if (it.isNull(8)) null else it.getLong(8), writable && (it.isNull(9) || it.getInt(9) == 1),
+            )
         }.filterNotNull()
             .filter { it.start < to && (it.end > from || it.start == it.end && it.start >= from) }
             .sortedWith(compareBy({ !it.allDay }, { it.start }))
