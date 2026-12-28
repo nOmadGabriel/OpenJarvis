@@ -991,13 +991,9 @@ class MainActivity : Activity() {
                 if (hasMicrophone()) VoiceService.talk(this@MainActivity) else askPermissions()
             })
             addView(ui.button("Spotify: tocar Legião Urbana") {
-                toast(
-                    when (music.play("Legião Urbana")) {
-                        MusicController.PlayResult.SESSION -> "Busca enviada ao Spotify"
-                        MusicController.PlayResult.APP_OPENED -> "Spotify aberto com a busca"
-                        MusicController.PlayResult.NOT_INSTALLED -> "Spotify não encontrado"
-                    },
-                )
+                toast("Tentando. O passo a passo aparece em Medições.")
+                val search = SpotifySearch(applicationContext, music)
+                search.play("Legião Urbana") { Status.update { copy(music = search.report) } }
             })
             addView(ui.button("Baixar português sem internet") {
                 val asked = hasMicrophone() && Transcriber.downloadPortuguese(this@MainActivity)
@@ -1031,7 +1027,7 @@ class MainActivity : Activity() {
             now.transcription?.let { "Transcrição: $it" },
             now.heardMs.takeIf { it > 0 }?.let { "Da ativação até entender (inclui sua fala): $it ms" },
             now.replyMs.takeIf { it > 0 }?.let { "Da ativação até começar a responder: $it ms" },
-            now.music?.let { "Música: $it" },
+            now.music?.let { "\nMúsica\n$it" },
             now.error?.let { "Atenção: $it" },
         ).joinToString("\n")
     }

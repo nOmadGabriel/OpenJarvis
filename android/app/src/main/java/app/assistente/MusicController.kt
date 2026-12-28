@@ -19,8 +19,6 @@ import android.view.KeyEvent
 class MusicController(private val context: Context) {
     private val access = ComponentName(context, MediaAccessService::class.java)
 
-    enum class PlayResult { SESSION, APP_OPENED, NOT_INSTALLED }
-
     fun hasAccess() = runCatching { sessions() }.isSuccess
 
     fun pause() = key(KeyEvent.KEYCODE_MEDIA_PAUSE)
@@ -31,29 +29,17 @@ class MusicController(private val context: Context) {
 
     fun previous() = key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
 
-    /** Pede a busca à sessão aberta do Spotify ou, sem ela, abre o app já com a busca. */
-    fun play(query: String): PlayResult {
-        val session = spotify()
-        val canSearch = (session?.playbackState?.actions ?: 0) and PlaybackState.ACTION_PLAY_FROM_SEARCH != 0L
-        if (session != null && canSearch) {
-            session.transportControls.playFromSearch(query, null)
-            return PlayResult.SESSION
-        }
-        return openSearch(query)
-    }
-
-    private fun openSearch(query: String): PlayResult {
+    /** Abre o Spotify já com a busca. */
+    fun openSearch(query: String): Boolean {
         val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
             .setPackage(SPOTIFY)
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             .putExtra(SearchManager.QUERY, query)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return if (runCatching { context.startActivity(intent) }.isSuccess) {
-            PlayResult.APP_OPENED
-        } else {
-            PlayResult.NOT_INSTALLED
-        }
+        return runCatching { context.startActivity(intent) }.isSuccess
     }
+
+    fun spotifyVersion(): String? = runCatching { context.packageManager.getPackageInfo(SPOTIFY, 0).versionName }.getOrNull()
 
     data class Track(val title: String, val artist: String?, val playing: Boolean)
 
@@ -71,7 +57,7 @@ class MusicController(private val context: Context) {
     fun nowPlaying(): String? = track()?.takeIf { it.playing }
         ?.let { if (it.artist == null) it.title else "${it.title}, de ${it.artist}" }
 
-    private fun spotify(): MediaController? =
+    fun spotify(): MediaController? =
         runCatching { sessions() }.getOrDefault(emptyList()).firstOrNull { it.packageName == SPOTIFY }
 
     private fun sessions(): List<MediaController> {

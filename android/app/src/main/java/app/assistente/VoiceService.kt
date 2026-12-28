@@ -39,6 +39,7 @@ class VoiceService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var prefs: Prefs
     private lateinit var music: MusicController
+    private lateinit var spotify: SpotifySearch
     private lateinit var agenda: Agenda
     private lateinit var clock: ClockControl
     private lateinit var transcriber: Transcriber
@@ -62,6 +63,7 @@ class VoiceService : Service() {
         super.onCreate()
         prefs = Prefs(this)
         music = MusicController(this)
+        spotify = SpotifySearch(this, music)
         agenda = Agenda(this)
         clock = ClockControl(this)
         transcriber = Transcriber(this)
@@ -157,6 +159,7 @@ class VoiceService : Service() {
         speech++
         afterSpeech = null
         speaker.stop()
+        spotify.cancel()
         finishTurn()
     }
 
@@ -465,7 +468,7 @@ class VoiceService : Service() {
 
     private fun openable(): Boolean {
         if (ClockControl.canOpenApps(this)) return true
-        say("Para isso, escolha este app como assistente do celular. Abra o app e vá em Ajustes, Rever permissões.", Status.Scene.TALK)
+        say(NOT_ASSISTANT, Status.Scene.TALK)
         return false
     }
 
@@ -483,7 +486,7 @@ class VoiceService : Service() {
     }
 
     private fun summary(command: Command) = when (command) {
-        is Command.Play -> "Pedido enviado ao Spotify"
+        is Command.Play -> "Pediu ao Spotify"
         Command.Resume -> "Continuou a música"
         Command.Pause -> "Pausou a música"
         Command.Next -> "Pulou a faixa"
@@ -517,20 +520,23 @@ class VoiceService : Service() {
         finishTurn()
     }
 
-    private fun play(query: String) = say("Tocando $query.") {
+    /** Só diz que deu certo depois de ouvir a música começar; aí não precisa dizer nada. */
+    private fun play(query: String) = say("Procurando $query.", Status.Scene.TALK) {
         audio.abandonAudioFocusRequest(focus)
-        when (music.play(query)) {
-            MusicController.PlayResult.SESSION -> Status.update { copy(music = "Busca enviada ao Spotify: $query") }
-            MusicController.PlayResult.APP_OPENED -> Status.update { copy(music = "Spotify aberto com a busca: $query") }
-            MusicController.PlayResult.NOT_INSTALLED -> Status.update { copy(music = "Não consegui abrir o Spotify") }
-        }
-        finishTurn()
-        main.postDelayed({
-            if (started && music.hasAccess()) {
-                val playing = music.nowPlaying() ?: "nada tocando"
-                Status.update { copy(music = "Após 6 s: $playing (pedido: $query)") }
+        spotify.play(query) { result ->
+            Status.update { copy(music = spotify.report) }
+            if (!started) return@play
+            val answer = when (result) {
+                SpotifySearch.Result.PLAYING -> return@play finishTurn()
+                SpotifySearch.Result.OPENED -> "Abri a busca no Spotify, mas a música não começou sozinha. Toque no resultado."
+                SpotifySearch.Result.UNSURE ->
+                    "Pedi ao Spotify. Para eu conferir e insistir, permita o controle de música em Ajustes, Rever permissões."
+                SpotifySearch.Result.LOCKED -> "O Spotify não começou com a tela bloqueada. Desbloqueie e peça de novo."
+                SpotifySearch.Result.NOT_ALLOWED -> NOT_ASSISTANT
+                SpotifySearch.Result.NOT_INSTALLED -> "Não consegui abrir o Spotify neste celular."
             }
-        }, 6_000)
+            say(answer, Status.Scene.TALK)
+        }
     }
 
     /** Fala e mostra [text]. Com a coruja na tela, a voz começa junto com a explosão do caldeirão. */
@@ -568,6 +574,7 @@ class VoiceService : Service() {
 
     override fun onDestroy() {
         started = false
+        spotify.cancel()
         main.removeCallbacksAndMessages(null)
         detection?.stop()
         transcriber.stop()
@@ -668,6 +675,8 @@ class VoiceService : Service() {
         private const val ACTION_TALK = "app.assistente.TALK"
         private const val ACTION_RELOAD = "app.assistente.RELOAD"
         private const val SPEECH_TIMEOUT_MS = 20_000L
+        private const val NOT_ASSISTANT =
+            "Para isso, escolha este app como assistente do celular. Abra o app e vá em Ajustes, Rever permissões."
         private const val WAIT_ID = "espera"
         private const val CONFIRM_MS = 3_000L
         private const val RETRY_MS = 3_000L
