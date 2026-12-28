@@ -196,7 +196,7 @@ class VoiceService : Service() {
         if (command is Command.Schedule) return schedule(command.draft, text)
         if (command != Command.Cancel) remember(text, summary(command))
         when (command) {
-            is Command.Play -> play(command.query)
+            is Command.Play -> play(command)
             Command.Resume -> media { music.resume() }
             Command.Pause -> media { music.pause() }
             Command.Next -> media { music.next() }
@@ -521,9 +521,9 @@ class VoiceService : Service() {
     }
 
     /** Só diz que deu certo depois de ouvir a música começar; aí não precisa dizer nada. */
-    private fun play(query: String) = say("Procurando $query.", Status.Scene.TALK) {
+    private fun play(order: Command.Play) = say("Procurando ${order.song ?: order.query}${order.artist?.takeIf { order.song != null }?.let { ", de $it" }.orEmpty()}.", Status.Scene.TALK) {
         audio.abandonAudioFocusRequest(focus)
-        spotify.play(query) { result ->
+        spotify.play(order) { result ->
             Status.update { copy(music = spotify.report) }
             if (!started) return@play
             val answer = when (result) {

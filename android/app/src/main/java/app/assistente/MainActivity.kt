@@ -993,7 +993,7 @@ class MainActivity : Activity() {
             addView(ui.button("Spotify: tocar Legião Urbana") {
                 toast("Tentando. O passo a passo aparece em Medições.")
                 val search = SpotifySearch(applicationContext, music)
-                search.play("Legião Urbana") { Status.update { copy(music = search.report) } }
+                search.play(Command.Play("Legião Urbana")) { Status.update { copy(music = search.report) } }
             })
             addView(ui.button("Baixar português sem internet") {
                 val asked = hasMicrophone() && Transcriber.downloadPortuguese(this@MainActivity)

@@ -12,7 +12,8 @@ sealed interface Command {
     data class Volume(val order: VolumeOrder) : Command
     data class OpenApp(val name: String) : Command
     data class Search(val question: String) : Command
-    data class Play(val query: String) : Command
+    /** [song] e [artist] só vêm quando a pessoa disse o que é: "a música X", "da banda Y". */
+    data class Play(val query: String, val song: String? = null, val artist: String? = null) : Command
     data object Resume : Command
     data object Pause : Command
     data object Next : Command
@@ -54,11 +55,17 @@ object CommandParser {
             "(?:(?:app|aplicativo|programa) (?:(?:do|da|de|dos|das|o|a) )?)?(.+?)(?: (?:pra|para) mim)?",
     )
     private val play = Regex(
-        "(?:toca|tocar|toque|coloca|colocar|coloque|bota|botar|bote|poe|ponha|reproduz|reproduzir|reproduza" +
-            "|quero ouvir|quero escutar) (.+?)(?: (?:no|pelo) spotify)?",
+        "(?:(?:abr(?:a|e|ir)|entr(?:a|e|ar) (?:no|em)) (?:o )?spotify e )?(?:toca|tocar|toque|coloca|colocar|coloque|bota|botar|bote|poe|ponha|reproduz|reproduzir|reproduza" +
+            "|quero ouvir|quero escutar) (?:(?:no|pelo) spotify )?(.+?)(?: (?:(?:no|pelo|do) spotify|(?:pra|para) mim))*",
     )
     private val filler = Regex(
         "^(?:(?:a|as|o|um|uma|umas|alguma) )?(?:(?:musicas?|cancao|banda|som) (?:(?:d[aeo]s?|chamada) )?)?",
+    )
+
+    private val kind = Regex("\\b(?:(musica|cancao|som)|(banda))\\b")
+    private val by = Regex(
+        " (?:(?:d[aeo]s?|com|pel[ao]|(?:cantada|tocada|interpretada) pel[ao]) (?:banda|cantora?|grupo|dupla|artista|rapper)" +
+            "|(?:cantada|tocada|interpretada) (?:por|pel[ao]s?)) (.+)$",
     )
 
     private const val DAY = "((?:(?:de|do|da|para|pra|na|no|em|desta|dessa|proxima|proximo) )*(?:hoje|amanha|depois de amanha" +
@@ -123,15 +130,32 @@ object CommandParser {
             AppointmentParser.day(day, now)?.let { return Command.ReadDay(it, whole) }
         }
         AppointmentParser.parse(spoken, now)?.let { return Command.Schedule(it) }
+        play.matchEntire(body)?.groups?.get(1)?.let { return song(text.substring(start + it.range.first, start + it.range.last + 1)) }
         open.matchEntire(body)?.groups?.get(1)?.let { group ->
             return Command.OpenApp(text.substring(start + group.range.first, start + group.range.last + 1))
         }
-        play.matchEntire(body)?.groups?.get(1)?.let { group ->
-            val skip = filler.find(group.value)?.value?.length ?: 0
-            val from = if (skip < group.value.length) group.range.first + skip else group.range.first
-            return Command.Play(text.substring(start + from, start + group.range.last + 1))
-        }
         if (question.matches(body) && !personal.containsMatchIn(body)) return Command.Search(spoken.trim())
         return Command.Unknown(spoken.trim())
+    }
+
+    /** Separa a música de quem canta, para o Spotify não procurar as palavras "da banda". */
+    private fun song(said: String): Command.Play {
+        val folded = AppointmentParser.fold(said)
+        val skip = (filler.find(folded)?.value?.length ?: 0).let { if (it < said.length) it else 0 }
+        val named = kind.find(folded.substring(0, skip))
+        val singer = by.find(folded, skip)?.takeIf { it.range.first > skip }
+        if (singer != null) {
+            val song = said.substring(skip, singer.range.first)
+            val artist = said.substring(singer.groups[1]!!.range.first)
+            return Command.Play("$song $artist", song, artist)
+        }
+        val name = said.substring(skip)
+        return when {
+            named == null -> Command.Play(name)
+            named.groupValues[2].isNotEmpty() -> Command.Play(name, artist = name)
+            // "Músicas do Legião Urbana" e "um som do Djavan" pedem um artista, não uma faixa.
+            Regex("(?:musicas|(?:musica|cancao|som) d[aeo]s?) $").containsMatchIn(folded.substring(0, skip)) -> Command.Play(name)
+            else -> Command.Play(name, song = name)
+        }
     }
 }

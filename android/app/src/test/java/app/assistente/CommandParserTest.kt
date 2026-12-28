@@ -18,9 +18,20 @@ class CommandParserTest {
 
     @Test
     fun `tocar mantem os acentos e tira palavras de apoio`() {
-        check(Command.Play("Legião Urbana"), "Toque Legião Urbana", "toca Legião Urbana no Spotify", "Hey Jarvis, toca a banda Legião Urbana")
+        check(Command.Play("Legião Urbana"), "Toque Legião Urbana", "toca Legião Urbana no Spotify", "abre o Spotify e toca Legião Urbana")
+        check(Command.Play("Legião Urbana", artist = "Legião Urbana"), "Hey Jarvis, toca a banda Legião Urbana")
+        check(
+            Command.Play("Que País é esse legião urbana", "Que País é esse", "legião urbana"),
+            "toque a música Que País é esse, da banda legião urbana no Spotify",
+            "toque no Spotify a música Que País é esse da banda legião urbana",
+            "toca Que País é esse da banda legião urbana para mim",
+        )
+        check(Command.Play("Garota de Ipanema"), "toca Garota de Ipanema")
+        check(Command.Play("Garota de Ipanema", song = "Garota de Ipanema"), "toca a música Garota de Ipanema")
+        check(Command.Play("A Banda", song = "A Banda"), "toca a música A Banda")
+        check(Command.Play("Evidências Chitãozinho", "Evidências", "Chitãozinho"), "toca Evidências cantada por Chitãozinho")
         check(Command.Play("Legião Urbana"), "Quero ouvir músicas do Legião Urbana, por favor")
-        check(Command.Play("Tempo Perdido"), "Coloca a música Tempo Perdido")
+        check(Command.Play("Tempo Perdido", song = "Tempo Perdido"), "Coloca a música Tempo Perdido")
         check(Command.Play("minha playlist de treino"), "Toque minha playlist de treino")
         check(Command.Play("rock animado"), "bota um rock animado")
     }

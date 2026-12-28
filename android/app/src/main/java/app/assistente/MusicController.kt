@@ -9,6 +9,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.provider.MediaStore
 import android.view.KeyEvent
 
@@ -29,12 +30,25 @@ class MusicController(private val context: Context) {
 
     fun previous() = key(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
 
+    /** Diz ao player o que é o pedido. Há relatos de que, sem isso, o Spotify só mostra a busca. */
+    fun details(order: Command.Play, asSong: Boolean = false) = Bundle().apply {
+        val song = order.song ?: order.query.takeIf { asSong && order.artist == null }
+        val focus = when {
+            song != null -> "vnd.android.cursor.item/audio"
+            order.artist != null -> MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE
+            else -> "vnd.android.cursor.item/*"
+        }
+        putString(MediaStore.EXTRA_MEDIA_FOCUS, focus)
+        song?.let { putString(MediaStore.EXTRA_MEDIA_TITLE, it) }
+        order.artist?.let { putString(MediaStore.EXTRA_MEDIA_ARTIST, it) }
+    }
+
     /** Abre o Spotify já com a busca. */
-    fun openSearch(query: String): Boolean {
+    fun openSearch(order: Command.Play, asSong: Boolean = false): Boolean {
         val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
             .setPackage(SPOTIFY)
-            .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-            .putExtra(SearchManager.QUERY, query)
+            .putExtras(details(order, asSong))
+            .putExtra(SearchManager.QUERY, order.query)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { context.startActivity(intent) }.isSuccess
     }

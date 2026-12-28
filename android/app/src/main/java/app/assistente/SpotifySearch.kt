@@ -10,7 +10,7 @@ import android.os.SystemClock
 
 /**
  * Pede uma música ao Spotify e confere se ela começou. O Spotify nem sempre obedece ao primeiro pedido,
- * então tenta de três jeitos: na sessão aberta, abrindo o app com a busca e de novo na sessão que apareceu.
+ * então insiste: na sessão aberta, abrindo o app com a busca, na sessão que apareceu e abrindo a busca de novo.
  */
 class SpotifySearch(private val context: Context, private val music: MusicController) {
     enum class Result { PLAYING, OPENED, UNSURE, LOCKED, NOT_ALLOWED, NOT_INSTALLED }
@@ -29,7 +29,7 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
         search++
     }
 
-    fun play(query: String, done: (Result) -> Unit) {
+    fun play(order: Command.Play, done: (Result) -> Unit) {
         val current = ++search
         began = SystemClock.elapsedRealtime()
         notes.clear()
@@ -37,7 +37,7 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
         val locked = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
         val access = music.hasAccess()
         val allowed = ClockControl.canOpenApps(context)
-        note("Pedido: $query")
+        note("Pedido: ${order.query} (música: ${order.song ?: "-"}, artista: ${order.artist ?: "-"})")
         note("Spotify ${version ?: "não encontrado"}, controle ${yes(access)}, assistente ${yes(allowed)}, tela ${if (locked) "bloqueada" else "livre"}")
         fun end(result: Result) {
             note("Resultado: $result, ${describe(sound())}")
@@ -49,7 +49,7 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
 
         fun open() {
             if (!allowed) return end(Result.NOT_ALLOWED)
-            val opened = music.openSearch(query)
+            val opened = music.openSearch(order)
             note("Abrir com a busca: ${yes(opened)}")
             if (!opened) return end(Result.NOT_INSTALLED)
             // Sem o controle de música não dá para saber o que está tocando.
@@ -59,16 +59,21 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
                 note("Depois de abrir: ${describe(sound())}")
                 val loaded = sound()?.track.let { it != null && it != before?.track }
                 // Já carregou o que foi pedido, só falta tocar; senão, repete a busca com o app aberto.
-                val asked = if (loaded) ask { it.play() } else ask { it.playFromSearch(query, null) }
-                note(if (loaded) "Tocar o que carregou: ${yes(asked)}" else "Repetir a busca: ${yes(asked)}")
+                val asked = if (loaded) ask { it.play() } else ask { it.playFromSearch(order.query, music.details(order)) }
+                note(if (loaded) "Tocar o que carregou: ${yes(asked)}" else "Repetir na sessão: ${yes(asked)}")
                 await(current, if (asked) SESSION_MS else 0, { started(before) }) { again ->
-                    end(if (again) Result.PLAYING else if (locked) Result.LOCKED else Result.OPENED)
+                    if (again) return@await end(Result.PLAYING)
+                    // Quando estava fechado, o Spotify pode perder a busca enquanto carrega. Agora já está aberto.
+                    note("Abrir a busca de novo, como música: ${yes(music.openSearch(order, asSong = true))}")
+                    await(current, AGAIN_MS, { started(before) }) { finally ->
+                        end(if (finally) Result.PLAYING else if (locked) Result.LOCKED else Result.OPENED)
+                    }
                 }
             }
         }
 
         if (before == null) return open()
-        val asked = ask { it.playFromSearch(query, null) }
+        val asked = ask { it.playFromSearch(order.query, music.details(order)) }
         note("Pedir na sessão aberta: ${yes(asked)}, busca ${yes(canSearch())}")
         await(current, if (canSearch()) SESSION_MS else SHORT_MS, { started(before) }) { playing ->
             if (playing) end(Result.PLAYING) else open()
@@ -119,7 +124,8 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
     private companion object {
         const val SESSION_MS = 4_000L
         const val SHORT_MS = 1_500L
-        const val OPEN_MS = 7_000L
+        const val OPEN_MS = 6_000L
+        const val AGAIN_MS = 6_000L
         val PLAYING = setOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING)
     }
 }
