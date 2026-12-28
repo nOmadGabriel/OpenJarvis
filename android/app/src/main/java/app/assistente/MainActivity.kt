@@ -995,6 +995,13 @@ class MainActivity : Activity() {
                 val search = SpotifySearch(applicationContext, music)
                 search.play(Command.Play("Legião Urbana")) { Status.update { copy(music = search.report) } }
             })
+            addView(ui.button("Spotify: descobrir o que toca") {
+                toast("Leva cerca de um minuto e meio. O Spotify vai abrir e tocar sozinho; não mexa no celular.")
+                val app = applicationContext
+                SpotifyTrial(app, MusicController(app)).start({ text -> Status.update { copy(music = text) } }) {
+                    app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            })
             addView(ui.button("Baixar português sem internet") {
                 val asked = hasMicrophone() && Transcriber.downloadPortuguese(this@MainActivity)
                 toast(if (asked) "Pedido enviado ao Android" else "Não disponível neste celular")

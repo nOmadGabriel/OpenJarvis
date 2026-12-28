@@ -10,7 +10,7 @@ import android.os.SystemClock
 
 /**
  * Pede uma música ao Spotify e confere se ela começou. O Spotify nem sempre obedece ao primeiro pedido,
- * então insiste: na sessão aberta, abrindo o app com a busca, na sessão que apareceu e abrindo a busca de novo.
+ * então insiste: na ligação direta ou na sessão aberta, abrindo o app com a busca, na sessão que apareceu e abrindo a busca de novo.
  */
 class SpotifySearch(private val context: Context, private val music: MusicController) {
     enum class Result { PLAYING, OPENED, UNSURE, LOCKED, NOT_ALLOWED, NOT_INSTALLED }
@@ -18,6 +18,7 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
     private class Sound(val track: String?, val playing: Boolean)
 
     private val main = Handler(Looper.getMainLooper())
+    private val link = SpotifyLink(context)
     private var search = 0
     private var began = 0L
     private val notes = mutableListOf<String>()
@@ -27,6 +28,7 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
 
     fun cancel() {
         search++
+        link.close()
     }
 
     fun play(order: Command.Play, done: (Result) -> Unit) {
@@ -40,10 +42,19 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
         note("Pedido: ${order.query} (música: ${order.song ?: "-"}, artista: ${order.artist ?: "-"})")
         note("Spotify ${version ?: "não encontrado"}, controle ${yes(access)}, assistente ${yes(allowed)}, tela ${if (locked) "bloqueada" else "livre"}")
         fun end(result: Result) {
+            link.close()
             note("Resultado: $result, ${describe(sound())}")
             done(result)
         }
         if (version == null) return end(Result.NOT_INSTALLED)
+        link.connect { answer ->
+            if (search != current) return@connect
+            note("Ligação direta: $answer")
+            begin(order, current, locked, access, allowed, ::end)
+        }
+    }
+
+    private fun begin(order: Command.Play, current: Int, locked: Boolean, access: Boolean, allowed: Boolean, end: (Result) -> Unit) {
         val before = sound()
         note("Antes: ${describe(before)}")
 
@@ -53,7 +64,7 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
             note("Abrir com a busca: ${yes(opened)}")
             if (!opened) return end(Result.NOT_INSTALLED)
             // Sem o controle de música não dá para saber o que está tocando.
-            if (!access) return end(Result.UNSURE)
+            if (!access && link.controller == null) return end(Result.UNSURE)
             await(current, OPEN_MS, { started(before) }) { playing ->
                 if (playing) return@await end(Result.PLAYING)
                 note("Depois de abrir: ${describe(sound())}")
@@ -74,18 +85,20 @@ class SpotifySearch(private val context: Context, private val music: MusicContro
 
         if (before == null) return open()
         val asked = ask { it.playFromSearch(order.query, music.details(order)) }
-        note("Pedir na sessão aberta: ${yes(asked)}, busca ${yes(canSearch())}")
+        note("Pedir a música: ${yes(asked)}, busca ${yes(canSearch())}")
         await(current, if (canSearch()) SESSION_MS else SHORT_MS, { started(before) }) { playing ->
             if (playing) end(Result.PLAYING) else open()
         }
     }
 
     private fun ask(what: (android.media.session.MediaController.TransportControls) -> Unit) =
-        music.spotify()?.let { session -> runCatching { what(session.transportControls) }.isSuccess } ?: false
+        session()?.let { session -> runCatching { what(session.transportControls) }.isSuccess } ?: false
 
-    private fun canSearch() = (music.spotify()?.playbackState?.actions ?: 0) and PlaybackState.ACTION_PLAY_FROM_SEARCH != 0L
+    private fun canSearch() = (session()?.playbackState?.actions ?: 0) and PlaybackState.ACTION_PLAY_FROM_SEARCH != 0L
 
-    private fun sound(): Sound? = music.spotify()?.let { session ->
+    private fun session() = link.controller ?: music.spotify()
+
+    private fun sound(): Sound? = session()?.let { session ->
         val data = session.metadata
         val track = data?.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?.let { "$it, ${data.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()}" }
