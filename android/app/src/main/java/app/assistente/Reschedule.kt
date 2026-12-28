@@ -20,6 +20,8 @@ data class Change(
     val next: Boolean = false,
     /** Pediu vários de uma vez, o que ele não faz. */
     val all: Boolean = false,
+    /** Quer mexer na repetição inteira: "a terapia de toda terça", "para sempre". */
+    val forever: Boolean = false,
 ) {
     val vague get() = title == null && date == null && time == null && !next
 }
@@ -43,6 +45,8 @@ object ChangeParser {
     )
     private val nothing = Regex("(?:(?:isso|tudo|ai|aqui|essa?|este|agora|ja|por favor|jarvis) ?)*")
     private val all = Regex("\\btod[oa]s?\\b(?: (?:os|as|o|a)\\b)?|\\btudo\\b")
+    private val always = Regex("\\b(?:(?:para|pra) sempre|de vez|definitivamente|(?:daqui |de agora )?(?:para|pra|por) (?:a )?(?:frente|diante)|(?:daqui )?em diante)\\b")
+    private val eachDay = Regex("\\btod[oa]s? (?:(?:as|os) )?(?=(?:${AppointmentParser.WEEKDAYS.joinToString("|")})\\b)|\\b(?:de |d[oa]s )?(?:toda semana|todas as semanas|todo mes|todo dia|todos os dias)(?! \\d)\\b")
     private val next = Regex("\\b(?:(?:o|a) )?(?:meu |minha )?proxim[oa] (?=compromisso|evento)")
     private val inAgenda = Regex("\\b(?:da|na|do|no|em) (?:minha |meu )?(?:agenda|calendario)\\b")
     private val until = Regex("\\b(?:para|pra|pro|pras|pros)\\b")
@@ -77,11 +81,15 @@ object ChangeParser {
         if (nothing.matches(text.folded) && verb[0].isEmpty()) return null
         if (other.containsMatchIn(text.folded)) return null
         val known = verb[0].isNotEmpty() || item.containsMatchIn(text.folded)
+        var forever = text.take(always) != null
+        while (text.take(eachDay) != null) forever = true
         val every = text.take(all) != null
         val coming = text.take(next) != null
         text.take(inAgenda)
         val to = if (moving) target(text, now, verb[1].isNotEmpty(), verb[2].isNotEmpty()) else null
-        val order = describe(text, now).copy(move = moving, to = to, next = coming, all = every)
+        val order = describe(text, now).copy(move = moving, to = to, next = coming, all = every).let {
+            it.copy(forever = forever || every && it.title != null && it.date == null && it.time == null)
+        }
         // "Mude", "passe", "apague" e parecidos servem para muita coisa: só valem com sinal de que é a agenda.
         val sure = known || coming || order.date != null || order.time != null || to != null ||
             verb.getOrElse(1) { "" }.isNotEmpty() || !moving && dropped != null && Regex("\\bcancel").containsMatchIn(AppointmentParser.fold(spoken))
@@ -167,10 +175,12 @@ class ChangeDialog(
         data class Ask(override val text: String) : Turn
         data class Stop(override val text: String) : Turn
         data class Drop(override val text: String, val event: Agenda.Event) : Turn
+        /** Este e todos os seguintes de uma repetição. */
+        data class DropAll(override val text: String, val event: Agenda.Event) : Turn
         data class Move(override val text: String, val event: Agenda.Event, val start: LocalDateTime, val end: LocalDateTime) : Turn
     }
 
-    private enum class Step { WHICH, WHEN, CONFIRM }
+    private enum class Step { WHICH, WHEN, SCOPE, CONFIRM, CONFIRM_ALL }
 
     private var step = Step.WHICH
     private var options = emptyList<Agenda.Event>()
@@ -200,7 +210,13 @@ class ChangeDialog(
                     missed()
                 }
             }
+            Step.SCOPE -> scope(text, now)
             Step.CONFIRM -> confirm(text, now)
+            Step.CONFIRM_ALL -> when (said(text)) {
+                true -> Turn.DropAll("Pronto, desmarquei todos.", event!!)
+                false -> Turn.Stop(kept)
+                null -> missed()
+            }
         }
     }
 
@@ -220,7 +236,8 @@ class ChangeDialog(
     }
 
     private fun look(now: LocalDateTime): Turn {
-        val from = order.date?.atStartOfDay() ?: now
+        // Quem encerra a repetição quer tirar os próximos, não o que já passou hoje.
+        val from = order.date?.atStartOfDay()?.let { if (order.forever) maxOf(it, now) else it } ?: now
         val until = order.date?.plusDays(1)?.atStartOfDay() ?: now.plusDays(DAYS)
         val near = events(from, until).filter { fits(it, order.copy(title = null)) }
         if (order.next) {
@@ -250,7 +267,8 @@ class ChangeDialog(
 
     private fun found(match: List<Agenda.Event>, now: LocalDateTime, before: String = "", choose: Boolean = false): Turn {
         // De um compromisso que se repete, só interessa a próxima vez.
-        options = match.distinctBy { it.series }
+        val times = match.groupBy { it.series }.values
+        options = times.map { same -> same.firstOrNull { order.forever && it.repeats } ?: same.first() }
         val one = options.singleOrNull()
         if (one != null && !choose) return chosen(one, now, before)
         val list = options.take(SPOKEN).joinToString("; ") { label(it, now) }
@@ -266,6 +284,13 @@ class ChangeDialog(
         }
         val notes = (if (picked.repeats) "Ele se repete, e eu mudo só o desse dia. " else "") +
             if (runCatching { guests(picked) }.getOrDefault(false)) "Tem convidados, e o Google pode avisá-los. " else ""
+        if (!order.move && picked.repeats) {
+            if (order.forever) return askAll(before, now)
+            if (order.date == null) {
+                val alert = if (runCatching { guests(picked) }.getOrDefault(false)) "Tem convidados, e o Google pode avisá-los. " else ""
+                return ask(Step.SCOPE, "$before${label(picked, now)}. Ele se repete. ${alert}Desmarco só o desse dia ou todos daqui para a frente?")
+            }
+        }
         if (!order.move) return ask(Step.CONFIRM, "$before${label(picked, now)}. ${notes}Posso desmarcar?")
         if (picked.allDay) return Turn.Stop("${picked.title} dura o dia todo. Esse eu ainda não remarco. Mude pelo Google Agenda.")
         val start = start(picked, now) ?: return ask(Step.WHEN, "$before${label(picked, now)}. Para quando?")
@@ -284,6 +309,32 @@ class ChangeDialog(
         val busy = events(start, end).firstOrNull { !it.allDay && !(it.id == picked.id && it.start == picked.start) }?.title
         val ending = if (busy == null) "Posso remarcar?" else "Nesse horário você já tem $busy. Remarco mesmo assim?"
         return ask(Step.CONFIRM, "$before$change$until. $notes$ending")
+    }
+
+    private fun askAll(before: String, now: LocalDateTime): Turn {
+        val picked = event!!
+        val guests = if (runCatching { guests(picked) }.getOrDefault(false)) "Tem convidados, e o Google pode avisá-los. " else ""
+        val day = Say.onDay(picked.start.toLocalDate(), now.toLocalDate())
+        return ask(Step.CONFIRM_ALL, "$before${picked.title} se repete. ${guests}O próximo é $day. Posso desmarcar esse e todos os seguintes?")
+    }
+
+    /** Só este ou todos. Dizer "só esse" já é a confirmação; "todos" ainda passa por mais uma pergunta. */
+    private fun scope(text: String, now: LocalDateTime): Turn {
+        val folded = AppointmentParser.fold(text)
+        val every = Regex("\\b(?:tod[oa]s?|tudo|sempre|frente|diante|seguintes)\\b").containsMatchIn(folded)
+        val single = Regex("\\b(?:so|somente|apenas|ess[ea]|dess[ea]|est[ea]|dest[ea])\\b").containsMatchIn(folded)
+        val keep = Regex("\\b(?:nenhum|nunca|nada|deix\\w+|esque\\w+|mant[eh]\\w*)\\b").containsMatchIn(folded)
+        val no = Regex("\\bnao\\b").containsMatchIn(folded)
+        val only = Regex("\\b(?:so|somente|apenas)\\b").containsMatchIn(folded)
+        return when {
+            keep -> Turn.Stop(kept)
+            every == single -> if (!every && gaveUp(text)) Turn.Stop(kept) else missed()
+            // "Não, só esse" escolhe um; "não desmarque esse" não escolhe nenhum.
+            single && no && !only -> Turn.Stop(kept)
+            single -> Turn.Drop("Pronto, desmarquei só esse.", event!!)
+            no -> missed()
+            else -> askAll("", now)
+        }
     }
 
     private fun confirm(text: String, now: LocalDateTime): Turn {

@@ -29,6 +29,11 @@ class RescheduleTest {
         check("tira o dentista da minha agenda", Change(false, "dentista"))
         check("Hey Jarvis, por favor, desmarca a consulta do dia 5", Change(false, "consulta", jan(5)))
         check("Apague todos os compromissos de hoje", Change(false, date = dec(27), all = true))
+        check("cancela a terapia de toda terça", Change(false, "terapia", dec(29), forever = true))
+        check("Desmarque todas as terapias", Change(false, "terapias", all = true, forever = true))
+        check("cancela a terapia para sempre", Change(false, "terapia", forever = true))
+        check("cancela a terapia daqui pra frente", Change(false, "terapia", forever = true))
+        check("cancela a terapia do dia 5 em diante", Change(false, "terapia", jan(5), forever = true))
         check("desmarcar compromisso", Change(false))
         check("desmarca o que eu tenho amanhã às 10h", Change(false, null, dec(28), at(10)))
     }
@@ -169,9 +174,26 @@ class RescheduleTest {
 
     @Test
     fun `repetidos, dia inteiro, de outra pessoa e com convidados`() {
-        val repeated = talk("cancela a terapia")
-        assertEquals("Terapia, terça, dia 29, às 18h. Ele se repete, e eu mudo só o desse dia. Posso desmarcar?", repeated.open(now).text)
-        assertEquals(therapy[0], (repeated.answer("sim", now) as Turn.Drop).event)
+        assertEquals(
+            "Terapia, terça, dia 29, às 18h. Ele se repete. Desmarco só o desse dia ou todos daqui para a frente?",
+            talk("cancela a terapia").open(now).text,
+        )
+        fun scope(said: String) = talk("cancela a terapia").apply { open(now) }.answer(said, now)
+        listOf("só esse", "só o desse dia", "não, só esse", "cancela só esse").forEach { assertEquals(it, therapy[0], (scope(it) as? Turn.Drop)?.event) }
+        listOf("não", "não desmarque esse", "nenhum", "deixa", "cancela", "deixa só esse").forEach { assertEquals(it, Turn.Stop("Tudo bem, não desmarquei."), scope(it)) }
+        listOf("sim", "pode", "não todos", "todos, não só esse").forEach { assertTrue(it, scope(it).text.startsWith("Não entendi.")) }
+        listOf("todos", "todos daqui para a frente", "cancela todos", "todas").forEach {
+            assertEquals(it, "Terapia se repete. O próximo é na terça, dia 29. Posso desmarcar esse e todos os seguintes?", scope(it).text)
+        }
+        val every = talk("cancela a terapia de toda terça")
+        assertTrue("todos os seguintes" in every.open(now).text)
+        assertEquals(Turn.DropAll("Pronto, desmarquei todos.", therapy[0]), every.answer("sim", now))
+        assertTrue(talk("cancela todas as terapias").apply { open(now) }.answer("não", now) is Turn.Stop)
+        assertTrue(talk("cancela o dentista para sempre").apply { open(now) }.answer("sim", now) is Turn.Drop)
+        assertTrue("eu mudo só o desse dia" in talk("remarca a terapia para quarta às 18h").open(now).text)
+        // De todo dia da semana, mas o de hoje já passou: vale do próximo em diante.
+        val late = dec(29).atTime(20, 0)
+        assertEquals(therapy[1], (talk("cancela todas as terapias").apply { open(late) }.answer("sim", late) as Turn.DropAll).event)
         assertEquals(therapy[1], (talk("cancela a terapia do dia 5").apply { open(now) }.answer("sim", now) as Turn.Drop).event)
         assertTrue(talk("cancela a folga").open(now) is Turn.Ask)
         assertTrue(talk("remarca a folga para amanhã").open(now) is Turn.Stop)

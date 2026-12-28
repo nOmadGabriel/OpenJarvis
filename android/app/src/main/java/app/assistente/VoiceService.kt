@@ -327,12 +327,12 @@ class VoiceService : Service() {
                 say(step.text, Status.Scene.TALK)
             }
             is AppointmentDialog.Turn.Save -> {
-                val saved = runCatching { agenda.add(step.title, step.start, step.end) }
+                val saved = runCatching { agenda.add(step.title, step.start, step.end, step.repeat) }
                     .onFailure { Log.e(TAG, "Falha ao marcar", it) }.getOrDefault(false)
                 val moment = step.start.format(DateTimeFormatter.ofPattern("d/M 'às' H:mm"))
-                remember(asked, if (saved) "Marcou: ${step.title}, $moment" else "Não conseguiu marcar")
+                remember(asked, if (saved) "Marcou: ${step.title}, ${step.repeat?.let { it.say(step.start.toLocalDate()) + ", a partir de " }.orEmpty()}$moment" else "Não conseguiu marcar")
                 if (!saved) return say("Não consegui marcar. Confira no Google Agenda.", Status.Scene.TALK)
-                Status.update { copy(board = Say.board(step.title, step.start)) }
+                Status.update { copy(board = Say.board(step.title, step.start, step.repeat)) }
                 say(step.text, Status.Scene.BOARD)
             }
         }
@@ -369,18 +369,20 @@ class VoiceService : Service() {
                 remember(asked, "Não mudou a agenda")
                 say(step.text, Status.Scene.TALK)
             }
-            is ChangeDialog.Turn.Drop -> changed(asked, "Desmarcou", step.text, step.event.title, step.event.start) { agenda.remove(step.event) }
+            is ChangeDialog.Turn.Drop -> changed(asked, "Desmarcou", "desmarcado", step.text, step.event.title, step.event.start) { agenda.remove(step.event) }
+            is ChangeDialog.Turn.DropAll ->
+                changed(asked, "Desmarcou todos a partir deste", "todos desmarcados", step.text, step.event.title, step.event.start) { agenda.removeFrom(step.event) }
             is ChangeDialog.Turn.Move ->
-                changed(asked, "Remarcou", step.text, step.event.title, step.start) { agenda.move(step.event, step.start, step.end) }
+                changed(asked, "Remarcou", "remarcado", step.text, step.event.title, step.start) { agenda.move(step.event, step.start, step.end) }
         }
     }
 
-    private fun changed(asked: String, did: String, done: String, title: String, start: LocalDateTime, change: () -> Boolean) {
+    private fun changed(asked: String, did: String, board: String, done: String, title: String, start: LocalDateTime, change: () -> Boolean) {
         val ok = runCatching(change).onFailure { Log.e(TAG, "Falha ao mudar a agenda", it) }.getOrDefault(false)
         val moment = start.format(DateTimeFormatter.ofPattern("d/M 'às' H:mm"))
         remember(asked, if (ok) "$did: $title, $moment" else "Não confirmou a mudança: $title")
         if (!ok) return say("Não consegui confirmar a mudança. Confira no Google Agenda.", Status.Scene.TALK)
-        Status.update { copy(board = Say.board(title, start).take(2) + did.replace("cou", "cado").lowercase()) }
+        Status.update { copy(board = Say.board(title, start).take(2) + board) }
         say(done, Status.Scene.BOARD)
     }
 

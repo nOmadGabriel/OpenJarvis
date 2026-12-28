@@ -18,10 +18,14 @@ data class Draft(
     val minutes: Long = DEFAULT_MINUTES,
     /** "Segunda" dito numa segunda: vale hoje se a hora ainda não passou, ou a semana seguinte. */
     val weekdayIsToday: Boolean = false,
+    val repeat: Repeat? = null,
 ) {
+    val needsDate get() = date == null && repeat?.needsDate != false
+
     /** Sem dia, usa hoje ou, se a hora já passou, amanhã. */
     fun start(now: LocalDateTime): LocalDateTime? {
         val at = time ?: return null
+        if (repeat != null) return if (needsDate) null else repeat.first(date, at, now)
         if (date == null) return now.toLocalDate().atTime(at).let { if (it > now) it else it.plusDays(1) }
         val start = date.atTime(at)
         return if (weekdayIsToday && start <= now) start.plusWeeks(1) else start
@@ -43,8 +47,8 @@ object AppointmentParser {
     )
     private val WORD_REGEX = WORDS.map(::Regex)
     internal val NUMBER = "(?:\\d{1,2}|" + WORDS.asReversed().joinToString("|") + ")"
-    private val MONTHS = Month.entries.map { fold(it.getDisplayName(TextStyle.FULL, BRAZIL)) }
-    private val WEEKDAYS = listOf("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
+    internal val MONTHS = Month.entries.map { fold(it.getDisplayName(TextStyle.FULL, BRAZIL)) }
+    internal val WEEKDAYS = listOf("segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo")
 
     private val trigger = Regex(
         "^(?:(?:hey|ei|oi|ok) )?(?:jarvis )?(?:por favor )?(?:voce )?(?:pode |quero |preciso )?(?:" +
@@ -90,20 +94,33 @@ object AppointmentParser {
         val text = Text(spoken)
         text.take(trigger) ?: return null
         text.take(inAgenda)
-        return details(text, now, answer = false).let { it.copy(title = title(text)) }
+        val repeat = RepeatParser.take(text, now)
+        val since = if (repeat == null) null else RepeatParser.start(text, now).second
+        return details(text, now, answer = false).let { it.copy(title = title(text), date = it.date ?: since, repeat = repeat) }
     }
 
     /** Completa ou corrige o rascunho com a resposta a uma pergunta. */
     fun complete(draft: Draft, spoken: String, now: LocalDateTime): Draft {
         val text = Text(spoken)
-        val found = details(text, now, answer = draft.title != null)
-        val date = found.date ?: draft.date
+        val once = draft.repeat != null && RepeatParser.onlyOnce(text)
+        val said = if (once) null else RepeatParser.take(text, now)
+        val (since, from) = if (once || said == null && draft.repeat == null) false to null else RepeatParser.start(text, now)
+        val found = details(text, now, answer = draft.title != null).let { it.copy(date = it.date ?: from) }
+        val date = found.date ?: draft.date ?: if (once) draft.start(now)?.toLocalDate() else null
+        val repeat = when {
+            once -> null
+            // Só um novo fim ou um novo dia: o resto da repetição continua.
+            said != null -> said
+            found.date != null && !since && draft.repeat?.days.orEmpty().isNotEmpty() -> draft.repeat!!.copy(days = setOf(found.date.dayOfWeek))
+            else -> draft.repeat
+        }
         return draft.copy(
             title = draft.title ?: title(text),
             date = date,
             time = found.time ?: draft.time,
             minutes = if (found.minutes != Draft.DEFAULT_MINUTES) found.minutes else draft.minutes,
             weekdayIsToday = if (found.date != null) found.weekdayIsToday else draft.weekdayIsToday,
+            repeat = repeat,
         )
     }
 
@@ -236,8 +253,8 @@ object AppointmentParser {
         }
 
         /** Tira o trecho de [from] até antes de [to]. */
-        fun cut(from: Int, to: Int = original.length) {
-            original = tidy(original.replaceRange(from, to, " "))
+        fun cut(from: Int, to: Int = original.length, with: String = "") {
+            original = tidy(original.replaceRange(from, to, " $with "))
         }
 
         fun trimTo(regex: Regex) {
@@ -268,9 +285,9 @@ object Say {
     }
 
     /** As três linhas que a coruja escreve no quadro. */
-    fun board(title: String, start: LocalDateTime): List<String> {
+    fun board(title: String, start: LocalDateTime, repeat: Repeat? = null): List<String> {
         val day = start.dayOfWeek.getDisplayName(TextStyle.FULL, BRAZIL).removeSuffix("-feira")
-        return listOf(title, "$day, ${start.dayOfMonth}/${start.monthValue}, ${time(start.toLocalTime())}", "aviso 1 hora antes")
+        return listOf(title, "$day, ${start.dayOfMonth}/${start.monthValue}, ${time(start.toLocalTime())}", repeat?.say(start.toLocalDate()) ?: "aviso 1 hora antes")
     }
 
     fun day(date: LocalDate, today: LocalDate): String {
@@ -301,7 +318,7 @@ class AppointmentDialog(
 
         data class Ask(override val text: String) : Turn
         data class Save(
-            override val text: String, val title: String, val start: LocalDateTime, val end: LocalDateTime,
+            override val text: String, val title: String, val start: LocalDateTime, val end: LocalDateTime, val repeat: Repeat? = null,
         ) : Turn
         data class Stop(override val text: String) : Turn
     }
@@ -312,19 +329,38 @@ class AppointmentDialog(
     fun open(now: LocalDateTime): Turn {
         val title = draft.title ?: return Turn.Ask("Qual é o compromisso?")
         val start = draft.start(now)
-            ?: return Turn.Ask(if (draft.date == null) "Para que dia e hora?" else "A que horas?")
+            ?: return Turn.Ask(if (draft.needsDate) "Para que dia e hora?" else "A que horas?")
         if (start <= now) {
             draft = draft.copy(time = null)
             return Turn.Ask("Esse horário já passou. Para que dia e hora?")
         }
+        val repeat = draft.repeat
+        if (repeat?.end(start.toLocalDate())?.isBefore(start.toLocalDate()) == true) {
+            return Turn.Stop("O fim da repetição vem antes do começo, então não marquei.")
+        }
         confirming = true
         val end = start.plusMinutes(draft.minutes)
         val until = if (draft.minutes == Draft.DEFAULT_MINUTES) "" else ", até ${Say.at(end.toLocalTime()).drop(2).trim()}"
+        if (repeat != null) return repeated(title, repeat, start, until, now)
         val summary = "$title, ${Say.day(start.toLocalDate(), now.toLocalDate())}, ${Say.at(start.toLocalTime())}$until."
         val busy = conflict(start, end)
         return Turn.Ask(
             if (busy == null) "$summary Posso marcar?" else "$summary Nesse horário você já tem $busy. Marco mesmo assim?",
         )
+    }
+
+    private fun repeated(title: String, repeat: Repeat, start: LocalDateTime, until: String, now: LocalDateTime): Turn {
+        val day = start.toLocalDate()
+        val today = now.toLocalDate()
+        val summary = "$title, ${repeat.say(day)}, ${Say.at(start.toLocalTime())}$until. " +
+            "Começa ${Say.onDay(day, today)}, ${repeat.sayEnd(day)}."
+        // Confere as primeiras vezes, e não só a primeira.
+        for (date in repeat.dates(day).take(CHECKED)) {
+            val at = date.atTime(start.toLocalTime())
+            val busy = conflict(at, at.plusMinutes(draft.minutes)) ?: continue
+            return Turn.Ask("$summary ${Say.onDay(date, today).replaceFirstChar(Char::uppercase)}, você já tem $busy nesse horário. Marco mesmo assim?")
+        }
+        return Turn.Ask("$summary Posso marcar?")
     }
 
     fun answer(text: String?, now: LocalDateTime): Turn {
@@ -333,7 +369,7 @@ class AppointmentDialog(
         val said = AppointmentParser.confirmation(text)
         if (confirming) {
             draft = AppointmentParser.complete(draft, text, now)
-            if (draft.start(now) != before.start(now) || draft.minutes != before.minutes) return advance(now)
+            if (draft.start(now) != before.start(now) || draft.minutes != before.minutes || draft.repeat != before.repeat) return advance(now)
             return when (said) {
                 true -> save(now)
                 false -> Turn.Stop("Tudo bem, não marquei.")
@@ -363,6 +399,10 @@ class AppointmentDialog(
 
     private fun save(now: LocalDateTime): Turn {
         val start = draft.start(now)!!
-        return Turn.Save("Pronto, marquei.", draft.title!!, start, start.plusMinutes(draft.minutes))
+        return Turn.Save("Pronto, marquei.", draft.title!!, start, start.plusMinutes(draft.minutes), draft.repeat)
+    }
+
+    private companion object {
+        const val CHECKED = 8
     }
 }

@@ -56,7 +56,7 @@ class Agenda(private val context: Context) {
     fun target(): Target? = targets().let { all -> all.firstOrNull { it.id == Prefs(context).calendarId } ?: all.firstOrNull() }
 
     /** Grava com aviso 1 hora antes e devolve verdadeiro só se o compromisso pôde ser lido de volta. */
-    fun add(title: String, start: LocalDateTime, end: LocalDateTime): Boolean {
+    fun add(title: String, start: LocalDateTime, end: LocalDateTime, repeat: Repeat? = null): Boolean {
         val calendar = target() ?: return false
         val zone = ZoneId.systemDefault()
         val resolver = context.contentResolver
@@ -66,7 +66,13 @@ class Agenda(private val context: Context) {
                 put(Events.CALENDAR_ID, calendar.id)
                 put(Events.TITLE, title)
                 put(Events.DTSTART, start.atZone(zone).toInstant().toEpochMilli())
-                put(Events.DTEND, end.atZone(zone).toInstant().toEpochMilli())
+                // Quem se repete leva a duração no lugar do fim.
+                if (repeat == null) {
+                    put(Events.DTEND, millis(end))
+                } else {
+                    put(Events.DURATION, "P${java.time.Duration.between(start, end).seconds}S")
+                    put(Events.RRULE, repeat.rule(start.toLocalDate(), zone))
+                }
                 put(Events.EVENT_TIMEZONE, zone.id)
             },
         ) ?: return false
@@ -79,6 +85,7 @@ class Agenda(private val context: Context) {
                 put(Reminders.METHOD, Reminders.METHOD_ALERT)
             },
         )
+        if (repeat != null) return between(start, end).any { it.id == id && it.start == start && it.end == end && it.repeats }
         return resolver.query(uri, arrayOf(Events.TITLE), null, null, null).rows { it.getString(0) } == listOf(title)
     }
 
@@ -112,6 +119,30 @@ class Agenda(private val context: Context) {
             else -> context.contentResolver.delete(uri(event), null, null)
         }
         return !stands(event)
+    }
+
+    /** Tira este e todos os seguintes de uma repetição, e mantém os que já passaram. */
+    fun removeFrom(event: Event): Boolean {
+        val resolver = context.contentResolver
+        val (rule, first) = resolver.query(uri(event), arrayOf(Events.RRULE, Events.DTSTART), null, null, null)
+            .rows { it.getString(0) to it.getLong(1) }.singleOrNull() ?: return false
+        if (rule.isNullOrEmpty()) return false
+        // Os dias que já foram mudados são gravados à parte e não acompanham a regra.
+        val changed = resolver.query(
+            Events.CONTENT_URI, arrayOf(Events._ID),
+            "${Events.ORIGINAL_ID} = ? AND ${Events.ORIGINAL_INSTANCE_TIME} >= ?", arrayOf("${event.id}", "${event.begin}"), null,
+        ).rows { it.getLong(0) }
+        for (id in changed) {
+            val canceled = ContentValues().apply { put(Events.STATUS, Events.STATUS_CANCELED) }
+            resolver.update(ContentUris.withAppendedId(Events.CONTENT_URI, id), canceled, null, null)
+        }
+        if (event.begin <= first) {
+            resolver.delete(uri(event), null, null)
+        } else {
+            val shorter = ContentValues().apply { put(Events.RRULE, Repeat.stop(rule, event.begin, event.allDay)) }
+            resolver.update(uri(event), shorter, null, null)
+        }
+        return between(event.start, event.start.plusYears(1)).none { it.series == event.id && it.begin >= event.begin }
     }
 
     fun hasGuests(event: Event): Boolean {
