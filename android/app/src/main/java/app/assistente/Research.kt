@@ -8,7 +8,10 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-/** Pesquisa e explica usando o Gemini com a Pesquisa Google. Envia só a conversa sobre o assunto. */
+/**
+ * Pesquisa e explica usando o Gemini. Envia só a conversa sobre o assunto.
+ * Usa a Pesquisa Google quando a chave permite; no plano grátis dos modelos novos, responde com o que a IA já sabe.
+ */
 class Research(private val key: String) {
     data class Source(val title: String, val url: String)
 
@@ -23,15 +26,28 @@ class Research(private val key: String) {
 
     data class Message(val fromUser: Boolean, val text: String)
 
-    /** [message] é a frase que o assistente fala. */
-    class Failure(override val message: String) : Exception(message)
+    /** [message] é a frase que o assistente fala. [final] diz que outro modelo falharia do mesmo jeito. */
+    class Failure(override val message: String, val code: Int = 0, val final: Boolean = true) : Exception(message)
 
-    fun ask(conversation: List<Message>, today: LocalDate): Answer =
-        parse(call("$BASE:generateContent", request(conversation, today)))
+    /** Um modelo, com ou sem a Pesquisa Google. */
+    data class Way(val model: String, val search: Boolean)
+
+    fun ask(conversation: List<Message>, today: LocalDate): Answer {
+        val last = working?.takeIf { System.currentTimeMillis() - workingSince < REMEMBER_MS }
+        return firstWorking(listOfNotNull(last) + WAYS, { available(call("$BASE?pageSize=1000", null)) }) { way ->
+            parse(call("$BASE/${way.model}:generateContent", request(conversation, today, way.search))).also {
+                if (way != last) {
+                    working = way
+                    workingSince = System.currentTimeMillis()
+                }
+            }
+        }
+    }
 
     /** Confere a chave sem gastar pesquisas. */
     fun check() {
-        call(BASE, null)
+        call("$BASE?pageSize=1", null)
+        working = null
     }
 
     private fun call(address: String, body: String?): String {
@@ -48,7 +64,7 @@ class Research(private val key: String) {
             val code = connection.responseCode
             if (code == 200) return connection.inputStream.use { it.readBytes().decodeToString() }
             val error = connection.errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
-            throw Failure(explain(code, error))
+            throw Failure(explain(code, error), code, final = code == 401 || "API_KEY_INVALID" in error)
         } catch (e: IOException) {
             throw Failure("Não consegui pesquisar. Veja se o celular está com internet.")
         } finally {
@@ -57,13 +73,57 @@ class Research(private val key: String) {
     }
 
     companion object {
-        const val MODEL = "gemini-2.5-flash-lite"
-        private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL"
+        /**
+         * Ordem das tentativas. O 2.5 pesquisa de graça, mas o Google só o libera a quem já usava essa geração;
+         * nos seguintes, a pesquisa exige plano pago. Conferido em dezembro de 2026.
+         */
+        val WAYS = listOf(
+            Way("gemini-2.5-flash-lite", true),
+            Way("gemini-3.5-flash-lite", true),
+            Way("gemini-3.5-flash-lite", false),
+            Way("gemini-3.8-flash", false),
+        )
+        private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+        private const val REMEMBER_MS = 6 * 60 * 60 * 1000L
+
+        /** O que respondeu por último, para não repetir tentativas a cada pergunta. */
+        @Volatile private var working: Way? = null
+        @Volatile private var workingSince = 0L
+
+        /** Pede a lista de modelos ao Google só quando nenhum dos conhecidos existe mais. */
+        fun <T> firstWorking(known: List<Way>, others: () -> List<String>, use: (Way) -> T): T {
+            var failure: Failure? = null
+            fun attempt(ways: List<Way>): T? {
+                for (way in ways.distinct()) {
+                    try {
+                        return use(way)
+                    } catch (e: Failure) {
+                        if (e.final) throw e
+                        // Um modelo que não existe explica menos do que qualquer outra falha.
+                        if (failure == null || e.code != 404) failure = e
+                    }
+                }
+                return null
+            }
+            attempt(known)?.let { return it }
+            if (failure?.code == 404) attempt(others().take(3).map { Way(it, false) })?.let { return it }
+            throw failure ?: Failure("Não consegui pesquisar.")
+        }
+
+        /** Modelos rápidos e estáveis da lista do Google, do mais novo ao mais antigo, os leves primeiro. */
+        fun available(body: String): List<String> = JSONObject(body).optJSONArray("models").objects()
+            .filter { "generateContent" in it.optJSONArray("supportedGenerationMethods")?.toString().orEmpty() }
+            .mapNotNull { Regex("models/(gemini-([0-9.]+)-flash(-lite)?)").matchEntire(it.optString("name")) }
+            .sortedWith(
+                compareByDescending<MatchResult> { it.groupValues[2].toDoubleOrNull() ?: 0.0 }
+                    .thenByDescending { it.groupValues[3].isNotEmpty() },
+            )
+            .map { it.groupValues[1] }
         private const val MAX_MESSAGES = 10
 
-        private fun instructions(today: LocalDate) = """
+        private fun instructions(today: LocalDate, search: Boolean) = """
             Você é um assistente de voz brasileiro. Hoje é ${today.dayOfMonth} de ${Say.month(today)} de ${today.year}.
-            Use a Pesquisa Google para se basear em fontes e junte o que elas dizem com as suas palavras.
+            ${if (search) WITH_SEARCH else WITHOUT_SEARCH}
             Sua resposta será lida em voz alta: escreva em português do Brasil, em frases simples e corridas,
             sem listas, títulos, símbolos de formatação, links ou números de citação.
             Na primeira resposta sobre um assunto, seja breve: duas ou três frases, até 50 palavras.
@@ -71,16 +131,22 @@ class Research(private val key: String) {
             assunto, sem usar fórmulas genéricas como "quer saber mais?".
             Se a pessoa aceitar ou pedir mais, desenvolva o ponto em um texto de 120 a 180 palavras, bem encadeado,
             e termine com outra pergunta desse tipo.
-            Se as fontes discordarem ou faltarem, diga isso. Não invente dados.
+            Não invente dados. Se houver dúvida ou discordância sobre o assunto, diga isso.
             Em saúde, direito e finanças, lembre em poucas palavras de confirmar com um profissional.
         """.trimIndent()
 
-        fun request(conversation: List<Message>, today: LocalDate): String {
+        private const val WITH_SEARCH =
+            "Use a Pesquisa Google para se basear em fontes e junte o que elas dizem com as suas palavras."
+        private const val WITHOUT_SEARCH =
+            "Você está sem acesso à internet e responde só com o que já sabe. Se a pergunta depender de algo recente ou " +
+                "que muda, como notícias, preços, clima, resultados ou cargos, avise que a informação pode estar desatualizada."
+
+        fun request(conversation: List<Message>, today: LocalDate, search: Boolean): String {
             // A conversa enviada precisa começar por uma fala da pessoa.
             val recent = conversation.takeLast(MAX_MESSAGES).dropWhile { !it.fromUser }
             fun parts(text: String) = JSONArray().put(JSONObject().put("text", text))
             return JSONObject()
-                .put("systemInstruction", JSONObject().put("parts", parts(instructions(today))))
+                .put("systemInstruction", JSONObject().put("parts", parts(instructions(today, search))))
                 .put(
                     "contents",
                     JSONArray().apply {
@@ -89,8 +155,9 @@ class Research(private val key: String) {
                         }
                     },
                 )
-                .put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
-                .put("generationConfig", JSONObject().put("maxOutputTokens", 1024))
+                .apply { if (search) put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject()))) }
+                // Folga para o raciocínio do modelo, que conta no mesmo limite.
+                .put("generationConfig", JSONObject().put("maxOutputTokens", 4096))
                 .toString()
         }
 
@@ -117,7 +184,7 @@ class Research(private val key: String) {
         fun explain(code: Int, body: String): String = when {
             "API_KEY_INVALID" in body || code == 401 || code == 403 ->
                 "A chave de pesquisa não foi aceita. Confira em Ajustes."
-            code == 429 -> "O limite grátis de pesquisas acabou por enquanto. Tente mais tarde."
+            code == 429 -> "O limite grátis de perguntas acabou por enquanto. Tente mais tarde."
             code == 404 -> "O modelo de pesquisa saiu do ar. O app precisa ser atualizado."
             code >= 500 -> "O serviço de pesquisa está instável. Tente de novo daqui a pouco."
             else -> "Não consegui pesquisar. Erro $code."

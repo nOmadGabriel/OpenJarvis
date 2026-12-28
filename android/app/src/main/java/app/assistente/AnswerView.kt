@@ -46,7 +46,7 @@ class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollVi
                 answer.suggestions?.let { addView(suggestions(it), ui.wide()) }
                 if (!answer.fromAi) return@apply
                 if (answer.sources.isEmpty()) {
-                    addView(ui.text("Sem fontes: a IA respondeu sem pesquisar.", 14f, color = ui.skin.inkSoft))
+                    addView(ui.text("Sem fontes: a IA respondeu com o que já sabe, sem pesquisar na internet.", 14f, color = ui.skin.inkSoft))
                 } else {
                     addView(ui.heading("Fontes", 16f, ui.skin.ink))
                     answer.sources.forEach { source ->

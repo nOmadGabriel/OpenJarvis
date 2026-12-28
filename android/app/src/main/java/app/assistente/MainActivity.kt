@@ -609,9 +609,9 @@ class MainActivity : Activity() {
 
     private fun researchCard(): View = ui.card(12).apply {
         val vault = KeyVault(context)
-        addView(ui.heading("Pesquisa na internet", 18f))
+        addView(ui.heading("Pesquisa e perguntas", 18f))
         if (vault.has()) {
-            addView(ui.text("Ligada, com o Gemini e a Pesquisa Google."))
+            addView(ui.text("Ligada, com o Gemini. Se a sua chave não incluir a Pesquisa Google, ele responde com o que já sabe, sem fontes."))
             addView(ui.text(notice(), 14f, color = ui.skin.soft))
             addView(ui.button("Remover chave") {
                 vault.clear()

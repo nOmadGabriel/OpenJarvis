@@ -12,7 +12,7 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Marca compromissos no Google Agenda do celular ("marque dentista na quinta às 15h"), sempre com
   confirmação por voz, e lê todos os compromissos de um dia. O "relatório do dia"
   inclui os que já passaram.
-- Pesquisa e explica assuntos com o Gemini e a Pesquisa Google: responde curto, oferece aprofundar e
+- Pesquisa e explica assuntos com o Gemini, e com a Pesquisa Google se a chave permitir: responde curto, oferece aprofundar e
   mostra as fontes. Cada pessoa usa a própria chave.
 - Tem dois visuais, em Ajustes > Aparência: o anel luminoso (Futurista) e a Coruja no galho, que cochila,
   ouve, folheia livros, escreve no quadro e prepara a resposta no caldeirão. A cor é de cada pessoa.
