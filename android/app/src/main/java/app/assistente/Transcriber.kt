@@ -23,9 +23,14 @@ class Transcriber(private val context: Context) {
 
     val mode get() = if (onDevice) "no aparelho" else "do sistema (pode usar internet)"
 
+    /** Outras formas de entender a última frase, da mais provável à menos. */
+    var others = emptyList<String>()
+        private set
+
     /** [done] recebe a frase, ou nulo se nada foi entendido, e um código de erro (0 = nenhum). */
     fun listen(done: (String?, Int) -> Unit) {
         stop()
+        others = emptyList()
         val engine = create() ?: return done(null, SpeechRecognizer.ERROR_CLIENT)
         recognizer = engine
         var finished = false
@@ -43,7 +48,9 @@ class Transcriber(private val context: Context) {
         }
         engine.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                val all = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                val text = all.firstOrNull()
+                others = all.drop(1).filter { it.isNotBlank() }
                 finish(text?.takeIf { it.isNotBlank() }, 0)
             }
 
@@ -59,12 +66,19 @@ class Transcriber(private val context: Context) {
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
         main.postDelayed({ finish(null, SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }, TIMEOUT_MS)
-        engine.startListening(request())
+        engine.startListening(request().putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5).also(::hint))
     }
 
     fun stop() {
         recognizer?.destroy()
         recognizer = null
+    }
+
+    /** Nomes de artistas fogem do português comum; os que a pessoa ouve ajudam o reconhecedor. */
+    private fun hint(request: Intent) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val names = MusicMemory(context).artists(NAMES)
+        if (names.isNotEmpty()) request.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(names))
     }
 
     private fun create(): SpeechRecognizer? {
@@ -84,6 +98,7 @@ class Transcriber(private val context: Context) {
 
     companion object {
         private const val TIMEOUT_MS = 15_000L
+        private const val NAMES = 40
         private val PREFERRED = listOf("com.google.android.googlequicksearchbox", "com.google.android.tts")
         private val RETRY_WITH_SYSTEM = setOf(
             SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,

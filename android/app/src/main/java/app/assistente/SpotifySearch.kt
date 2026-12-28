@@ -16,7 +16,8 @@ import kotlin.concurrent.thread
 class SpotifySearch(
     private val context: Context,
     private val music: MusicController,
-    private val finder: TrackFinder = TrackFinder(),
+    private val memory: MusicMemory = MusicMemory(context),
+    private val finder: TrackFinder = TrackFinder(memory),
 ) {
     enum class Result { PLAYING, OPENED, UNSURE, LOCKED, NOT_ALLOWED, NOT_INSTALLED }
 
@@ -34,7 +35,7 @@ class SpotifySearch(
         search++
     }
 
-    fun play(order: Command.Play, done: (Result) -> Unit) {
+    fun play(order: Command.Play, others: List<Command.Play> = emptyList(), done: (Result) -> Unit) {
         val current = ++search
         began = SystemClock.elapsedRealtime()
         notes.clear()
@@ -42,32 +43,36 @@ class SpotifySearch(
         val locked = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
         val access = music.hasAccess()
         val allowed = ClockControl.canOpenApps(context)
+        memory.stopWaiting()
         note("Pedido: ${order.query} (música: ${order.song ?: "-"}, artista: ${order.artist ?: "-"})")
         note("Spotify ${version ?: "não encontrado"}, controle ${yes(access)}, assistente ${yes(allowed)}, tela ${if (locked) "bloqueada" else "livre"}")
         fun end(result: Result) {
             note("Resultado: $result, ${describe(sound())}")
+            music.spotify()?.let { note("Código da faixa: ${yes(MusicController.trackId(it) != null)}, músicas conhecidas: ${memory.size()}") }
             done(result)
         }
         if (version == null) return end(Result.NOT_INSTALLED)
         if (!allowed) return end(Result.NOT_ALLOWED)
 
-        fun openSearch() {
-            val opened = music.openSearch(order)
+        fun openSearch(better: Command.Play) {
+            if (Prefs(context).learnMusic) memory.wait(listOf(order.query, better.query))
+            val opened = music.openSearch(better)
             note("Abrir a busca: ${yes(opened)}")
             end(if (!opened) Result.NOT_INSTALLED else if (locked) Result.LOCKED else Result.OPENED)
         }
 
         thread(name = "musica") {
             val steps = mutableListOf<String>()
-            val found = finder.find(order) { steps += it }
+            val answer = finder.find(order, others) { steps += it }
+            val found = answer.found
             main.post {
                 if (search != current) return@post
                 steps.forEach(::note)
-                if (found == null) return@post openSearch()
+                if (found == null) return@post openSearch(answer.order)
                 val before = sound()
                 val opened = music.openTrack(found.address)
                 note("Abrir a música: ${yes(opened)}")
-                if (!opened) return@post openSearch()
+                if (!opened) return@post openSearch(answer.order)
                 // Sem o controle de música não dá para conferir, mas o endereço costuma tocar.
                 if (!access) return@post end(Result.UNSURE)
                 await(current, OPEN_MS, { started(before, found.song.title) }) { playing ->

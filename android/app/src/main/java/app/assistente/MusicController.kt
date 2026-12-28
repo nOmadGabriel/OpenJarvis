@@ -83,5 +83,11 @@ class MusicController(private val context: Context) {
 
     companion object {
         const val SPOTIFY = "com.spotify.music"
+
+        /** O código da faixa no Spotify, se ele o informar ao Android. */
+        fun trackId(session: MediaController): String? = session.metadata?.let { data ->
+            MusicMemory.id(data.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
+                ?: MusicMemory.id(data.getString(MediaMetadata.METADATA_KEY_MEDIA_URI))
+        }
     }
 }

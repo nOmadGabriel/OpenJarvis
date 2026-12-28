@@ -57,6 +57,11 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("keepHistory", skin != Skin.CLINIC)
         set(value) = prefs.edit().putBoolean("keepHistory", value).apply()
 
+    /** Guarda no celular o que toca no Spotify, para tocar quando a pessoa pedir. */
+    var learnMusic: Boolean
+        get() = prefs.getBoolean("learnMusic", true)
+        set(value) = prefs.edit().putBoolean("learnMusic", value).apply()
+
     /** Atende música, hora e data com a tela bloqueada. */
     var answerLocked: Boolean
         get() = prefs.getBoolean("answerLocked", true)

@@ -523,12 +523,17 @@ class VoiceService : Service() {
     /** Só diz que deu certo depois de ouvir a música começar; aí não precisa dizer nada. */
     private fun play(order: Command.Play) = say("Procurando ${order.song ?: order.query}${order.artist?.takeIf { order.song != null }?.let { ", de $it" }.orEmpty()}.", Status.Scene.TALK) {
         audio.abandonAudioFocusRequest(focus)
-        spotify.play(order) { result ->
+        val others = transcriber.others.mapNotNull { CommandParser.parse(it) as? Command.Play }
+        spotify.play(order, others) { result ->
             Status.update { copy(music = spotify.report) }
             if (!started) return@play
             val answer = when (result) {
                 SpotifySearch.Result.PLAYING -> return@play finishTurn()
-                SpotifySearch.Result.OPENED -> "Abri no Spotify, mas não consegui dar o play. Toque na música para começar."
+                SpotifySearch.Result.OPENED -> if (prefs.learnMusic && MusicMemory(this).size() > 0) {
+                    "Ainda não conheço essa. Toque nela no Spotify e, da próxima vez, eu toco sozinho."
+                } else {
+                    "Abri no Spotify, mas não consegui dar o play. Toque na música para começar."
+                }
                 SpotifySearch.Result.UNSURE ->
                     "Pedi ao Spotify. Para eu conferir se tocou, permita o controle de música em Ajustes, Rever permissões."
                 SpotifySearch.Result.LOCKED -> "O Spotify não começou com a tela bloqueada. Desbloqueie e peça de novo."

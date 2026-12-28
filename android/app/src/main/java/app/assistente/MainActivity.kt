@@ -577,6 +577,12 @@ class MainActivity : Activity() {
         addView(
             ui.card().apply {
                 addView(
+                    ui.toggle("Aprender músicas", "Guarda neste celular o que toca no Spotify, para achar quando você pedir. Desligar apaga", prefs.learnMusic) {
+                        prefs.learnMusic = it
+                        if (!it) MusicMemory(this@MainActivity).clear()
+                    },
+                )
+                addView(
                     ui.toggle("Guardar histórico", "Só o texto dos pedidos, neste celular", prefs.keepHistory) {
                         prefs.keepHistory = it
                     },
@@ -1027,6 +1033,7 @@ class MainActivity : Activity() {
             now.transcription?.let { "Transcrição: $it" },
             now.heardMs.takeIf { it > 0 }?.let { "Da ativação até entender (inclui sua fala): $it ms" },
             now.replyMs.takeIf { it > 0 }?.let { "Da ativação até começar a responder: $it ms" },
+            "Músicas conhecidas: ${MusicMemory(this).size()}",
             now.music?.let { "\nMúsica\n$it" },
             now.error?.let { "Atenção: $it" },
         ).joinToString("\n")

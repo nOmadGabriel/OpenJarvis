@@ -1,10 +1,11 @@
 package app.assistente
 
 import app.assistente.TrackFinder.Song
+import java.io.File
 import java.io.IOException
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackFinderTest {
@@ -41,12 +42,11 @@ class TrackFinderTest {
     fun `junta o catalogo com o endereco`() {
         val found = TrackFinder { address, body ->
             if (body == null) {
-                assertTrue(address, "q=Tempo+Perdido" in address)
-                """{"data":[{"title":"Tempo Perdido (Remasterizado)","artist":{"name":"Legião Urbana"},"rank":9}]}"""
+                if ("/artist" in address) """{"data":[]}""" else """{"data":[{"title":"Tempo Perdido (Remasterizado)","artist":{"name":"Legião Urbana"},"rank":9}]}"""
             } else {
                 """[{"artist_name":"Legião Urbana","track_name":"Tempo Perdido","spotify_track_ids":["$id"]}]"""
             }
-        }.find(Command.Play("Tempo Perdido"))
+        }.find(Command.Play("Tempo Perdido")).found
         assertEquals("spotify:track:$id", found?.address)
     }
 
@@ -54,11 +54,78 @@ class TrackFinderTest {
     fun `sem catalogo usa o que foi dito e sem rede nao inventa`() {
         val order = Command.Play("Tempo Perdido Legião Urbana", "Tempo Perdido", "Legião Urbana")
         val answer = """[{"artist_name":"Legião Urbana","track_name":"Tempo Perdido","spotify_track_ids":["$id"]}]"""
-        assertEquals(id, TrackFinder { _, body -> if (body == null) throw IOException() else answer }.find(order)?.id)
+        assertEquals(id, TrackFinder { _, body -> if (body == null) throw IOException() else answer }.find(order).found?.id)
         var tries = 0
-        assertEquals(id, TrackFinder { _, body -> if (body == null || tries++ == 0) throw IOException() else answer }.find(order)?.id)
-        assertNull(TrackFinder { _, _ -> throw IOException() }.find(order))
-        assertNull(TrackFinder { _, body -> if (body == null) """{"data":[]}""" else answer }.find(Command.Play("Tempo Perdido")))
-        assertNull(TrackFinder { _, body -> if (body == null) throw IOException() else answer.replace(id, "x&y") }.find(order))
+        assertEquals(id, TrackFinder { _, body -> if (body == null || tries++ == 0) throw IOException() else answer }.find(order).found?.id)
+        assertNull(TrackFinder { _, _ -> throw IOException() }.find(order).found)
+        assertNull(TrackFinder { _, body -> if (body == null) """{"data":[]}""" else answer }.find(Command.Play("Tempo Perdido")).found)
+        assertNull(TrackFinder { _, body -> if (body == null) throw IOException() else answer.replace(id, "x&y") }.find(order).found)
+    }
+
+    private val file = File.createTempFile("musicas", ".tsv").apply { delete() }
+    private val memory = MusicMemory(file).apply { clear() }
+
+    @After
+    fun apaga() = memory.clear()
+
+    /** Catálogo de mentira: Santi é desconhecido, Sant é famoso, e só "Coragem" tem endereço. */
+    private fun rap(address: String, body: String?) = when {
+        body != null -> """[{"artist_name":"Sant","track_name":"Coragem","spotify_track_ids":["$id"]}]"""
+        address.endsWith("search/artist?limit=15&q=Santi") -> """{"data":[{"id":1,"name":"Santi","nb_fan":513},{"id":2,"name":"Santigold","nb_fan":95420}]}"""
+        address.endsWith("search/artist?limit=15&q=Sant") -> """{"data":[{"id":3,"name":"Sant","nb_fan":200041}]}"""
+        "/artist/3/top" in address -> """{"data":[{"title":"Outra","artist":{"name":"Sant"}},{"title":"Coragem","artist":{"name":"Sant"}}]}"""
+        else -> """{"data":[]}"""
+    }
+
+    @Test
+    fun `resposta repetida e vazia nao esconde a que tem endereco`() {
+        val body = """[{"artist_name":"Queen","track_name":"Bohemian Rhapsody","spotify_track_ids":["$id"]},
+            {"artist_name":"Queen","track_name":"Bohemian rhapsody","spotify_track_ids":[]}]"""
+        assertEquals(listOf(id), TrackFinder.match(listOf(Song("Bohemian Rhapsody", "Queen")), body).map { it.id })
+    }
+
+    @Test
+    fun `Santi vira Sant`() {
+        val answer = TrackFinder(fetch = ::rap).find(Command.Play("Santi"))
+        assertEquals("Coragem", answer.found?.song?.title)
+        assertEquals("Sant", answer.order.query)
+        assertEquals("Sant", TrackFinder(fetch = ::rap).find(Command.Play("Ssanti"), listOf(Command.Play("Sant"))).order.query)
+        assertEquals(listOf("Sant"), TrackFinder.variants("Santi"))
+        assertEquals(emptyList<String>(), TrackFinder.variants("Djavan") + TrackFinder.variants("Bia"))
+    }
+
+    @Test
+    fun `aprende a musica que a pessoa tocou depois do pedido`() {
+        val none = TrackFinder(memory) { _, _ -> throw IOException() }
+        val other = "7MnT7msJZg3XBAS0OTfGrB"
+        memory.wait(listOf("Puxa o Lança"), now = 0)
+        memory.heard(id, "Puxa o Lança", "Veigh, Outro", now = 5_000)
+        memory.heard(other, "Novo Balanço", "Veigh", now = 9_000)
+        assertEquals(id, none.find(Command.Play("puxa o lança")).found?.id)
+        assertEquals(id, none.find(Command.Play("Puxa o Lança Veigh", "Puxa o Lança", "Veigh")).found?.id)
+        assertEquals(other, none.find(Command.Play("novo balanço")).found?.id)
+        assertNull(none.find(Command.Play("Balanço")).found)
+        assertEquals(2, memory.size())
+        assertEquals("Veigh", memory.artists(1).single().substringBefore(","))
+    }
+
+    @Test
+    fun `pedido de artista aprendido toca as musicas dele`() {
+        memory.wait(listOf("Santi"), now = 0)
+        memory.heard(id, "Coragem", "Sant", now = 5_000)
+        memory.heard("7MnT7msJZg3XBAS0OTfGrB", "Outra", "Sant", now = 9_000)
+        val none = TrackFinder(memory) { _, _ -> throw IOException() }
+        assertEquals(setOf("Coragem", "Outra"), (1..40).map { none.find(Command.Play("Santi")).found?.song?.title }.toSet())
+    }
+
+    @Test
+    fun `a escolha so vale por pouco tempo e codigo estranho nao entra`() {
+        memory.wait(listOf("rock"), now = 0)
+        memory.heard(id, "Coragem", "Sant", now = 200_000)
+        assertNull(memory.chosen("rock"))
+        memory.heard("spotify:ad:x", "Anúncio", "Marca")
+        assertEquals(1, memory.size())
+        assertEquals(id, MusicMemory.id("spotify:track:$id"))
+        assertNull(MusicMemory.id("spotify:episode:$id"))
     }
 }

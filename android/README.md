@@ -61,6 +61,9 @@ O Spotify só toca sozinho quando recebe o endereço exato da música. Para desc
 artista a um catálogo público (Deezer ou iTunes) e ao [ListenBrainz](https://listenbrainz.org), e abre o endereço como um link.
 Sem endereço, abre a busca no Spotify para a pessoa tocar no resultado.
 
+Os catálogos têm pouca música brasileira recente. Por isso o app também anota, só no aparelho, as músicas que tocam no Spotify (código,
+nome e artista) e liga o pedido que falhou à música que a pessoa escolheu. "Aprender músicas", em Ajustes, desliga e apaga.
+
 ## Licenças
 
 As letras são a [Nunito](https://github.com/googlefonts/nunito), a Alegreya, a Macondo e a Grandstander, sob a licença
