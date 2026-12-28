@@ -21,10 +21,6 @@ class MusicMemory(private val file: File) {
     /** O que a pessoa escolheu da última vez que fez este pedido. */
     fun chosen(query: String): Track? = read().run { tracks[asked[key(query)]] }
 
-    /** Quem mais tocou, para o reconhecedor de voz acertar os nomes. */
-    fun artists(limit: Int): List<String> = tracks().groupBy { it.artist }.entries
-        .sortedByDescending { (_, tracks) -> tracks.sumOf { it.plays } }.map { it.key }.take(limit)
-
     /** Anota uma faixa que começou. Se um pedido esperava a escolha da pessoa, liga os dois. */
     fun heard(id: String, title: String, artist: String, now: Long = System.currentTimeMillis()): Unit = synchronized(LOCK) {
         if (!ID.matches(id) || title.isBlank() || artist.isBlank() || id == last) return

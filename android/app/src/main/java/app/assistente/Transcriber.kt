@@ -13,15 +13,26 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /**
- * Transcreve uma frase em português. Prefere o reconhecedor que roda no aparelho e, se ele não
- * tiver o idioma, usa o do sistema, que pode enviar o áudio à internet. Use na thread principal.
+ * Transcreve uma frase em português. Prefere o reconhecedor que roda no aparelho e, se ele falhar,
+ * passa para o do sistema, que pode enviar o áudio à internet. Use na thread principal.
  */
 class Transcriber(private val context: Context) {
+    private enum class Way(val label: String) {
+        DEVICE("no aparelho"), SYSTEM_OFFLINE("do sistema, sem internet"), SYSTEM("do sistema (pode usar internet)")
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
-    private var onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+    private val ways = Way.entries.filter { it != Way.DEVICE || SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
+    private var way = ways.first()
+    /** Frases seguidas em que houve voz, mas o reconhecedor não entendeu nada. */
+    private var misses = 0
 
-    val mode get() = if (onDevice) "no aparelho" else "do sistema (pode usar internet)"
+    val mode get() = way.label
+
+    /** O que aconteceu na última escuta, para Testes e medições. */
+    var report = ""
+        private set
 
     /** Outras formas de entender a última frase, da mais provável à menos. */
     var others = emptyList<String>()
@@ -29,60 +40,83 @@ class Transcriber(private val context: Context) {
 
     /** [done] recebe a frase, ou nulo se nada foi entendido, e um código de erro (0 = nenhum). */
     fun listen(done: (String?, Int) -> Unit) {
+        report = ""
+        attempt(ways.size + 1, done)
+    }
+
+    private fun attempt(left: Int, done: (String?, Int) -> Unit) {
         stop()
         others = emptyList()
-        val engine = create() ?: return done(null, SpeechRecognizer.ERROR_CLIENT)
-        recognizer = engine
         var finished = false
+        var spoke = false
         fun finish(text: String?, error: Int) {
             if (finished) return
             finished = true
-            main.removeCallbacksAndMessages(null)
             stop()
-            if (onDevice && error in RETRY_WITH_SYSTEM) {
-                onDevice = false
-                listen(done)
-            } else {
-                done(text, error)
+            val result = if (error != 0) "código $error" else if (text == null) "vazio" else "ok"
+            report += (if (report.isEmpty()) "" else "; ") + "${way.label}: $result" + if (spoke) ", ouviu voz" else ", não ouviu voz"
+            val quiet = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == 0
+            if (text != null) {
+                misses = 0
+            } else if (!quiet) {
+                if (left > 1 && !spoke) {
+                    // Ocupado costuma passar logo; nos outros erros, tenta o próximo reconhecedor.
+                    if (error != SpeechRecognizer.ERROR_RECOGNIZER_BUSY || left <= ways.size) advance()
+                    main.postDelayed({ attempt(left - 1, done) }, PAUSE_MS)
+                    return
+                }
+                advance()
+            } else if (spoke && ++misses >= MAX_MISSES) {
+                misses = 0
+                advance()
             }
+            done(text, error)
         }
+        val engine = create() ?: return finish(null, SpeechRecognizer.ERROR_CLIENT)
+        recognizer = engine
         engine.setRecognitionListener(object : RecognitionListener {
             override fun onResults(results: Bundle?) {
                 val all = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                 val text = all.firstOrNull()
-                others = all.drop(1).filter { it.isNotBlank() }
                 finish(text?.takeIf { it.isNotBlank() }, 0)
+                others = all.drop(1).filter { it.isNotBlank() }
             }
 
             override fun onError(error: Int) = finish(null, error)
             override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
+            override fun onBeginningOfSpeech() {
+                spoke = true
+            }
             override fun onRmsChanged(rmsdB: Float) {
                 Status.voice = ((rmsdB + 2) / 12).coerceIn(0f, 1f)
             }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
+            // Alguns reconhecedores só avisam o fim da fala.
+            override fun onEndOfSpeech() {
+                spoke = true
+            }
             override fun onPartialResults(partialResults: Bundle?) = Unit
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
         main.postDelayed({ finish(null, SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }, TIMEOUT_MS)
-        engine.startListening(request().putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5).also(::hint))
+        engine.startListening(
+            request().putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, way != Way.SYSTEM),
+        )
+    }
+
+    /** Vai para o próximo reconhecedor e, depois do último, volta ao primeiro. */
+    private fun advance() {
+        way = ways[(ways.indexOf(way) + 1) % ways.size]
     }
 
     fun stop() {
+        main.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
     }
 
-    /** Nomes de artistas fogem do português comum; os que a pessoa ouve ajudam o reconhecedor. */
-    private fun hint(request: Intent) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val names = MusicMemory(context).artists(NAMES)
-        if (names.isNotEmpty()) request.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(names))
-    }
-
     private fun create(): SpeechRecognizer? {
-        if (onDevice) return SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+        if (way == Way.DEVICE) return SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         return systemService()?.let { SpeechRecognizer.createSpeechRecognizer(context, it) }
     }
 
@@ -98,15 +132,17 @@ class Transcriber(private val context: Context) {
 
     companion object {
         private const val TIMEOUT_MS = 15_000L
-        private const val NAMES = 40
+        private const val PAUSE_MS = 300L
+        private const val MAX_MISSES = 2
         private val PREFERRED = listOf("com.google.android.googlequicksearchbox", "com.google.android.tts")
-        private val RETRY_WITH_SYSTEM = setOf(
-            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
-            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
-            SpeechRecognizer.ERROR_NETWORK,
-            SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-            SpeechRecognizer.ERROR_CLIENT,
-        )
+
+        /** O que dizer quando o reconhecedor falha, em vez de culpar a fala da pessoa. */
+        fun explain(error: Int) = when (error) {
+            0, SpeechRecognizer.ERROR_NO_MATCH -> "Não entendi."
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Não ouvi nada."
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Estou sem permissão para usar o microfone. Confira em Ajustes, Rever permissões."
+            else -> "O reconhecimento de voz do celular falhou. Código $error."
+        }
 
         private fun request() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)

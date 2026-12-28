@@ -9,6 +9,7 @@ data class Status(
     val heardMs: Long = 0,
     val replyMs: Long = 0,
     val transcription: String? = null,
+    val listening: String? = null,
     val music: String? = null,
     val error: String? = null,
     val scene: Scene = Scene.TALK,

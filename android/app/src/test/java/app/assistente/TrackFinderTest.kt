@@ -106,7 +106,6 @@ class TrackFinderTest {
         assertEquals(other, none.find(Command.Play("novo balanço")).found?.id)
         assertNull(none.find(Command.Play("Balanço")).found)
         assertEquals(2, memory.size())
-        assertEquals("Veigh", memory.artists(1).single().substringBefore(","))
     }
 
     @Test

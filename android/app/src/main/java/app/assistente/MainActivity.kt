@@ -1031,6 +1031,7 @@ class MainActivity : Activity() {
             "Bateria do celular usada: $battery",
             "Ativações: ${prefs.wakeCount}",
             now.transcription?.let { "Transcrição: $it" },
+            now.listening?.let { "Última escuta: $it" },
             now.heardMs.takeIf { it > 0 }?.let { "Da ativação até entender (inclui sua fala): $it ms" },
             now.replyMs.takeIf { it > 0 }?.let { "Da ativação até começar a responder: $it ms" },
             "Músicas conhecidas: ${MusicMemory(this).size()}",

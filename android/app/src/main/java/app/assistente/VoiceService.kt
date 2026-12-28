@@ -184,10 +184,11 @@ class VoiceService : Service() {
                 heard = text,
                 heardMs = SystemClock.elapsedRealtime() - wakeAt,
                 transcription = transcriber.mode,
+                listening = transcriber.report,
                 error = if (error == 0) null else "Transcrição falhou (código $error)",
             )
         }
-        if (text == null) return say("Não entendi.", Status.Scene.TALK)
+        if (text == null) return say(Transcriber.explain(error), Status.Scene.TALK)
         val command = CommandParser.parse(text)
         if (locked() && !allowedLocked(command)) {
             remember(text, "Pediu para desbloquear")
