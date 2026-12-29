@@ -12,18 +12,27 @@ import kotlin.concurrent.thread
 import org.itadaki.bzip2.BZip2InputStream
 
 /** Vozes que rodam no próprio celular. São baixadas uma vez, porque não cabem bem no instalador. */
-object VoicePack {
-    private const val URL_PACK =
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2"
-    private const val SHA256 = "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427"
-    private const val SIZE = 128_774_318L
-    private const val ROOM = 200_000_000L
-    const val MEGABYTES = 129
+enum class VoicePack(
+    private val folder: String, private val url: String, private val sha256: String, private val size: Long, private val room: Int, val files: Set<String>,
+) {
+    /** Phonon 40M, com três vozes brasileiras. */
+    BRAZIL(
+        "vozes-brasil", "https://raw.githubusercontent.com/nOmadGabriel/OpenJarvis/claude/apk/vozes-brasileiras-1.tar.bz2",
+        "9d4feb4b585644ef9f3acb5803aa7c0aa998ae855a2e4fe64cd5412c407db0c2", 61_755_590L, 150,
+        setOf("config.json", "tokenizer.json", "model.q8.gguf", "clarice.safetensors", "otavio.safetensors", "vitor.safetensors", "LICENSE"),
+    ),
 
-    val FILES = setOf(
-        "duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector_estimator.int8.onnx", "vocoder.int8.onnx",
-        "voice.bin", "unicode_indexer.bin", "LICENSE",
-    )
+    /** Supertonic 3, com dez vozes que falam muitas línguas. */
+    WORLD(
+        "vozes", "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
+        "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427", 128_774_318L, 200,
+        setOf(
+            "duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector_estimator.int8.onnx", "vocoder.int8.onnx",
+            "voice.bin", "unicode_indexer.bin", "LICENSE",
+        ),
+    );
+
+    val megabytes get() = ((size + 500_000) / 1_000_000).toInt()
 
     /** Porcentagem já baixada, ou nulo quando não está baixando. */
     @Volatile var progress: Int? = null
@@ -31,7 +40,7 @@ object VoicePack {
     @Volatile var error: String? = null
         private set
 
-    fun folder(context: Context) = File(context.noBackupFilesDir, "vozes")
+    fun folder(context: Context) = File(context.noBackupFilesDir, folder)
 
     fun installed(context: Context) = folder(context).isDirectory
 
@@ -58,16 +67,16 @@ object VoicePack {
     private class Refused(message: String) : Exception(message)
 
     private fun fetch(context: Context) {
-        val draft = File(context.noBackupFilesDir, "vozes-baixando")
+        val draft = File(context.noBackupFilesDir, "$folder-baixando")
         draft.deleteRecursively()
         draft.mkdirs()
         try {
-            if (draft.usableSpace < ROOM) throw Refused("Falta espaço no celular. Libere uns 200 MB e tente de novo.")
-            val connection = URL(URL_PACK).openConnection() as HttpURLConnection
+            if (draft.usableSpace < room * 1_000_000L) throw Refused("Falta espaço no celular. Libere uns $room MB e tente de novo.")
+            val connection = URL(url).openConnection() as HttpURLConnection
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
             try {
-                connection.inputStream.buffered(1 shl 16).use { unpack(it, draft, SHA256) { read -> progress = (read * 100 / SIZE).toInt().coerceIn(0, 100) } }
+                connection.inputStream.buffered(1 shl 16).use { unpack(it, draft, sha256) { read -> progress = (read * 100 / size).toInt().coerceIn(0, 100) } }
             } finally {
                 connection.disconnect()
             }
@@ -99,7 +108,7 @@ object VoicePack {
         })
         val actual = digest.digest().joinToString("") { "%02x".format(it) }
         check(actual == sha256) { "soma de verificação inesperada: $actual" }
-        check(FILES.all { File(into, it).isFile }) { "pacote incompleto" }
+        check(files.all { File(into, it).isFile }) { "pacote incompleto" }
     }
 
     private fun untar(tar: InputStream, into: File) {
@@ -111,7 +120,7 @@ object VoicePack {
             var left = field(124, 12).trim().toLong(8)
             val padding = (512 - left % 512) % 512
             // Só os nomes esperados são gravados, e sempre dentro da pasta.
-            val out = if (name in FILES) File(into, name).outputStream() else null
+            val out = if (name in files) File(into, name).outputStream() else null
             out.use {
                 while (left > 0) {
                     val read = tar.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())

@@ -122,20 +122,26 @@ class Supertonic(folder: File) : AutoCloseable {
 
         /** Deixa só o que o modelo conhece: letras separadas dos acentos, sem símbolos, com ponto no fim. */
         fun clean(text: String): String {
+            val plain = plain(text)
+            return if (plain.isEmpty()) "" else "<pt>" + Normalizer.normalize(plain, Normalizer.Form.NFKD) + "</pt>"
+        }
+
+        /** O texto só com palavras e pontuação, terminado em ponto. */
+        fun plain(text: String): String {
             val plain = Numbers.spell(text)
                 .replace(Regex("[–—‑]"), "-").replace(Regex("[“”]"), "\"").replace(Regex("[‘’´`]"), "'")
                 .replace("&", " e ").replace(Regex("[_\\[\\]|/#*<>{}\\\\=+~^]"), " ")
                 .replace(Regex("\\s+([,.!?;:])"), "$1").replace(Regex("\\s+"), " ").trim()
             if (plain.none(Char::isLetterOrDigit)) return ""
-            val end = if (plain.last() in ".!?;:,'\")") plain else "$plain."
-            return "<pt>" + Normalizer.normalize(end, Normalizer.Form.NFKD) + "</pt>"
+            return if (plain.last() in ".!?;:,'\")") plain else "$plain."
         }
 
         /** Divide em frases. A primeira é curta, para a voz começar logo. */
-        fun phrases(text: String): List<String> {
-            val sentences = text.split(Regex("(?<=[.!?…])\\s+(?=[^a-zà-ú])|\\n+")).map(String::trim).filter { it.any(Char::isLetterOrDigit) }
-            return sentences.flatMapIndexed { i, sentence -> cut(sentence, if (i == 0) FIRST else LONG) }
-        }
+        fun phrases(text: String): List<String> =
+            sentences(text).flatMapIndexed { i, sentence -> cut(sentence, if (i == 0) FIRST else LONG) }
+
+        fun sentences(text: String): List<String> =
+            text.split(Regex("(?<=[.!?…])\\s+(?=[^a-zà-ú])|\\n+")).map(String::trim).filter { it.any(Char::isLetterOrDigit) }
 
         private fun cut(sentence: String, limit: Int): List<String> {
             if (sentence.length <= limit) return listOf(sentence)

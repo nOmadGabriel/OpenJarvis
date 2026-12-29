@@ -48,19 +48,17 @@ class Speaker(
         })
     }
 
-    private fun own() = prefs.voice != null && VoicePack.installed(context)
-
     /** Carrega a voz enquanto a pessoa ainda está falando. */
     fun prepare() {
-        if (own()) thread(name = "voz-preparo") { runCatching { VoiceEngine.load(context) } }
+        val pack = prefs.voice?.pack ?: return
+        thread(name = "voz-preparo") { runCatching { VoiceEngine.load(context, pack) } }
     }
 
     /** [loud] sai pelo som do despertador, que toca também no silencioso. */
     fun speak(text: String, id: String, loud: Boolean = false) {
         stop()
         attributes = if (loud) LOUD else ATTRIBUTES
-        val voice = prefs.voice
-        if (voice == null || !own()) return usePhone(text, id)
+        val voice = prefs.voice ?: return usePhone(text, id)
         current = Speech(text, id, voice, prefs.speed).also { it.start() }
     }
 
@@ -93,6 +91,7 @@ class Speaker(
     private inner class Speech(private val text: String, private val id: String, private val voice: Voice, private val speed: Float) {
         @Volatile var alive = true
         private val sound = attributes
+        private val rate = voice.rate
         private val ready = LinkedBlockingQueue<FloatArray>()
 
         /** O que ainda falta falar se a voz falhar no meio. */
@@ -100,15 +99,21 @@ class Speaker(
 
         fun start() {
             thread(name = "voz-preparo") {
-                val phrases = Supertonic.phrases(text)
+                // As brasileiras entregam o som enquanto fazem a frase, então ela não precisa ser cortada.
+                val phrases = if (voice.pack == VoicePack.BRAZIL) Supertonic.sentences(text) else Supertonic.phrases(text)
                 for ((i, phrase) in phrases.withIndex()) {
-                    val sound = runCatching { VoiceEngine.speak(context, phrase, voice, speed) { alive } }.getOrElse {
+                    var made = false
+                    val done = runCatching {
+                        VoiceEngine.speak(context, phrase, voice, speed, { alive }) {
+                            made = true
+                            ready.put(it)
+                        }
+                    }.onFailure {
                         Log.w(TAG, "Voz do app falhou", it)
-                        failedFrom = phrases.drop(i).joinToString(" ")
-                        null
+                        // Se parte da frase já saiu, repetir seria pior que seguir para a próxima.
+                        failedFrom = phrases.drop(if (made) i + 1 else i).joinToString(" ").ifEmpty { null }
                     }
-                    if (sound == null || !alive) break
-                    ready.put(sound)
+                    if (done.isFailure || !alive) break
                 }
                 ready.put(END)
             }
@@ -128,21 +133,25 @@ class Speaker(
         }
 
         private fun play() {
-            val format = AudioFormat.Builder().setSampleRate(Supertonic.RATE).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+            val format = AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
-            val least = AudioTrack.getMinBufferSize(Supertonic.RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+            val least = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
             val track = AudioTrack.Builder().setAudioAttributes(sound).setAudioFormat(format)
-                .setBufferSizeInBytes(maxOf(least, Supertonic.RATE)).setTransferMode(AudioTrack.MODE_STREAM).build()
+                .setBufferSizeInBytes(maxOf(least, rate)).setTransferMode(AudioTrack.MODE_STREAM).build()
             try {
                 var written = 0
                 while (alive) {
                     val sound = ready.poll(200, TimeUnit.MILLISECONDS) ?: continue
                     if (sound === END) break
                     if (written == 0) {
+                        // O Phonon não muda o ritmo sozinho; o Android muda sem alterar o tom.
+                        if (voice.pack == VoicePack.BRAZIL && speed != 1f) {
+                            runCatching { track.playbackParams = track.playbackParams.setSpeed(speed).setPitch(1f) }
+                        }
                         track.play()
                         onStart(id)
                     }
-                    written += write(track, sound) + write(track, PAUSE)
+                    written += write(track, sound)
                 }
                 if (alive && written > 0) drain(track, written)
             } finally {
@@ -155,7 +164,7 @@ class Speaker(
         private fun write(track: AudioTrack, sound: FloatArray): Int {
             var at = 0
             while (alive && at < sound.size) {
-                val done = track.write(sound, at, minOf(STEP, sound.size - at), AudioTrack.WRITE_BLOCKING)
+                val done = track.write(sound, at, minOf(rate / 20, sound.size - at), AudioTrack.WRITE_BLOCKING)
                 check(done > 0) { "saída de som retornou $done" }
                 at += done
             }
@@ -180,9 +189,7 @@ class Speaker(
 
     companion object {
         private const val TAG = "Assistente"
-        private const val STEP = Supertonic.RATE / 20
         private val END = FloatArray(0)
-        private val PAUSE = FloatArray(Supertonic.RATE / 5)
 
         val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)

@@ -4,7 +4,8 @@ import android.content.Context
 
 /** Configurações e medições. */
 class Prefs(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("assistente", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("assistente", Context.MODE_PRIVATE)
 
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", false)
@@ -35,11 +36,11 @@ class Prefs(context: Context) {
 
     private fun colorKey() = if (skin == Skin.FUTURIST) "color" else "color_${skin.name}"
 
-    /** Voz deste tema; nulo usa a voz do celular. Só vale depois de baixar as vozes. */
+    /** Voz deste tema; nulo usa a voz do celular, também quando nenhuma foi baixada. */
     var voice: Voice?
         get() = when (val name = prefs.getString("voice_${skin.name}", null)) {
             PHONE -> null
-            else -> Voice.entries.find { it.name == name } ?: Voice.F5
+            else -> Voice.pick(name) { it.installed(app) }
         }
         set(value) = prefs.edit().putString("voice_${skin.name}", value?.name ?: PHONE).apply()
 

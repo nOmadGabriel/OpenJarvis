@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.14, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.15, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -28,8 +28,8 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
   mostra as fontes. Cada pessoa usa a própria chave.
 - Tem três visuais, em Ajustes > Aparência: o anel luminoso (Futurista), o Consultório e a Coruja no galho, que cochila,
   ouve, folheia livros, escreve no quadro e prepara a resposta no caldeirão. A cor é de cada pessoa.
-- Fala com a voz do celular ou com uma de 10 vozes que rodam no próprio aparelho, em Ajustes > Voz. Elas são baixadas
-  uma vez (129 MB). Voz e velocidade são de cada visual.
+- Fala com a voz do celular ou com vozes que rodam no próprio aparelho, em Ajustes > Voz: três brasileiras, Clarice, Otávio
+  e Vitor (62 MB), e outras 10 (129 MB). Cada pacote é baixado uma vez. Voz e velocidade são de cada visual.
 - Guarda o histórico da conversa.
 - Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
@@ -78,7 +78,11 @@ nome e artista) e liga o pedido que falhou à música que a pessoa escolheu. "Ap
 As letras são a [Nunito](https://github.com/googlefonts/nunito), a Alegreya, a Macondo e a Grandstander, sob a licença
 OFL 1.1. Os textos das licenças vão dentro do app.
 
-As vozes são do [Supertonic 3](https://github.com/supertone-inc/supertonic), da Supertone: código MIT e modelo OpenRAIL-M, que
+As vozes brasileiras são do [Phonon 40M](https://huggingface.co/gradium/phonon-40m-pt), da Gradium, com licença CC BY-NC 4.0
+(só uso não comercial). A biblioteca `libptts_ffi.so` foi compilada sem mudanças de
+[xn-ptts](https://github.com/gradium-ai/xn-ptts) 0.10.2 (MIT ou Apache 2.0), com `android/build.sh` e o NDK r27c.
+
+As outras vozes são do [Supertonic 3](https://github.com/supertone-inc/supertonic), da Supertone: código MIT e modelo OpenRAIL-M, que
 proíbe usos nocivos, como enganar pessoas. O app baixa o pacote convertido pelo
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e confere o SHA-256. O pacote é aberto com o
 [bzip2](https://central.sonatype.com/artifact/org.itadaki/bzip2), de Matthew Francis, sob a licença MIT.

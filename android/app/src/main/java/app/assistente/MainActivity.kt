@@ -1090,29 +1090,40 @@ class MainActivity : Activity() {
 
     private fun voiceCard(): View = ui.card(12).apply {
         addView(ui.heading("Voz", 18f))
-        if (!VoicePack.installed(context)) {
-            addView(ui.text("Usando a voz do celular. Baixe 10 vozes, femininas e masculinas, que funcionam sem internet."))
-            val note = ui.text("", 14f, color = ui.skin.soft)
-            val get = ui.primary("") { VoicePack.download(context) }
-            addView(note)
-            addView(get)
-            update = {
-                val progress = VoicePack.progress
-                if (progress == null && VoicePack.installed(context)) {
-                    show(Screen.SETTINGS)
-                } else {
+        val here = VoicePack.entries.filter { it.installed(context) }
+        addView(
+            if (here.isEmpty()) {
+                ui.text("Usando a voz do celular. Baixe outras, que funcionam sem internet.")
+            } else {
+                ui.text("Toque para escolher e ouvir. Vale para a aparência ${ui.skin.label}.", 14f, color = ui.skin.soft)
+            },
+        )
+        val waits = mutableListOf<() -> Boolean>()
+        VoicePack.entries.forEach { pack ->
+            addView(ui.text(if (pack == VoicePack.BRAZIL) "Brasileiras" else "Outras vozes", weight = 700))
+            if (pack in here) {
+                Voice.entries.filter { it.pack == pack }.chunked(if (pack == VoicePack.BRAZIL) 3 else 2).forEach { line ->
+                    addView(ui.row(10).apply { line.forEach { addView(voiceButton(it.label, it), LinearLayout.LayoutParams(0, -2, 1f)) } })
+                }
+                addView(ui.button("Apagar estas vozes", height = 44) { deleteVoices(pack) })
+            } else {
+                val note = ui.text("", 14f, color = ui.skin.soft)
+                val get = ui.primary("") { pack.download(context) }
+                addView(note)
+                addView(get)
+                waits += {
+                    val progress = pack.progress
                     get.isEnabled = progress == null
-                    get.text = if (progress == null) "Baixar vozes" else "Baixando, $progress%"
-                    note.text = VoicePack.error ?: "São ${VoicePack.MEGABYTES} MB, uma vez só. Prefira o Wi-Fi e deixe o app aberto."
+                    get.text = if (progress == null) "Baixar" else "Baixando, $progress%"
+                    val what = if (pack == VoicePack.BRAZIL) "Clarice, Otávio e Vitor." else "10 vozes, femininas e masculinas."
+                    note.text = pack.error ?: "$what São ${pack.megabytes} MB, uma vez só. Prefira o Wi-Fi e deixe o app aberto."
+                    progress == null && pack.installed(context)
                 }
             }
-        } else {
-            addView(ui.text("Toque para escolher e ouvir. Vale para a aparência ${ui.skin.label}.", 14f, color = ui.skin.soft))
-            Voice.entries.chunked(2).forEach { pair ->
-                addView(ui.row(10).apply { pair.forEach { addView(voiceButton(it.label, it), LinearLayout.LayoutParams(0, -2, 1f)) } })
-            }
-            addView(voiceButton("Voz do celular", null), ui.wide())
         }
+        if (here.isNotEmpty()) addView(voiceButton("Voz do celular", null), ui.wide())
+        // Os dois pacotes podem baixar juntos, então todos são atualizados antes de refazer a tela.
+        if (waits.isNotEmpty()) update = { if (waits.map { it() }.any { it }) show(Screen.SETTINGS) }
         val pace = ui.text("", weight = 700)
         fun label(value: Int) {
             pace.text = "Velocidade: ${value + 70}%"
@@ -1127,18 +1138,21 @@ class MainActivity : Activity() {
             }.apply { progressTintList = ColorStateList.valueOf(ui.accent) },
             ui.wide(ui.dp(48)),
         )
-        if (VoicePack.installed(context)) {
-            addView(ui.text("Vozes Supertonic 3, da Supertone. Nada do que ele fala sai do celular.", 14f, color = ui.skin.soft))
-            addView(ui.button("Apagar vozes", height = 44) {
-                ui.dialog().setMessage("Apagar as vozes baixadas? Ele volta a usar a voz do celular.")
-                    .setPositiveButton("Apagar") { _, _ ->
-                        speaker?.stop()
-                        VoicePack.delete(context)
-                        show(Screen.SETTINGS)
-                    }
-                    .setNegativeButton("Cancelar", null).show()
-            })
+        if (here.isNotEmpty()) {
+            val makers = here.joinToString(" e ") { if (it == VoicePack.BRAZIL) "Phonon, da Gradium (uso não comercial)" else "Supertonic 3, da Supertone" }
+            addView(ui.text("Vozes $makers. Nada do que ele fala sai do celular.", 14f, color = ui.skin.soft))
         }
+    }
+
+    private fun deleteVoices(pack: VoicePack) {
+        val left = VoicePack.entries.any { it != pack && it.installed(this) }
+        ui.dialog().setMessage("Apagar estas vozes do celular? " + if (left) "As outras continuam." else "Ele volta a usar a voz do celular.")
+            .setPositiveButton("Apagar") { _, _ ->
+                speaker?.stop()
+                pack.delete(this)
+                show(Screen.SETTINGS)
+            }
+            .setNegativeButton("Cancelar", null).show()
     }
 
     private fun voiceButton(label: String, voice: Voice?): View {

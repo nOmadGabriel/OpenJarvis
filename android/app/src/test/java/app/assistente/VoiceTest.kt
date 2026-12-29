@@ -79,20 +79,41 @@ class VoiceTest {
     @Test
     fun `abre o pacote de vozes e recusa o que nao confere`() {
         val folder = Files.createTempDirectory("vozes").toFile()
-        val good = pack(VoicePack.FILES + "../intruso.txt")
+        val good = pack(VoicePack.WORLD.files + "../intruso.txt")
         var read = 0L
-        VoicePack.unpack(good.inputStream(), folder, sha(good)) { read = it }
+        VoicePack.WORLD.unpack(good.inputStream(), folder, sha(good)) { read = it }
         assertEquals(good.size.toLong(), read)
-        assertEquals(VoicePack.FILES, folder.list()!!.toSet())
-        assertEquals(703L, File(folder, VoicePack.FILES.elementAt(1)).length())
-        assertThrows(IllegalStateException::class.java) { VoicePack.unpack(good.inputStream(), folder, sha(byteArrayOf())) {} }
-        assertThrows(Exception::class.java) { VoicePack.unpack(good.copyOf(good.size / 2).inputStream(), folder, sha(good)) {} }
+        assertEquals(VoicePack.WORLD.files, folder.list()!!.toSet())
+        assertEquals(703L, File(folder, VoicePack.WORLD.files.elementAt(1)).length())
+        assertThrows(IllegalStateException::class.java) { VoicePack.WORLD.unpack(good.inputStream(), folder, sha(byteArrayOf())) {} }
+        assertThrows(Exception::class.java) { VoicePack.WORLD.unpack(good.copyOf(good.size / 2).inputStream(), folder, sha(good)) {} }
         folder.deleteRecursively()
     }
 
     @Test
     fun `cada voz tem o seu lugar no modelo`() {
-        assertEquals((0 until Supertonic.VOICES).toSet(), Voice.entries.map { it.number }.toSet())
-        assertEquals(listOf(Voice.F5, Voice.M5), Voice.entries.take(2))
+        assertEquals((0 until Supertonic.VOICES).toSet(), Voice.entries.filter { it.pack == VoicePack.WORLD }.map { it.number }.toSet())
+        assertTrue(Voice.entries.filter { it.pack == VoicePack.BRAZIL }.all { "${it.file}.safetensors" in VoicePack.BRAZIL.files })
+        assertEquals(3, Voice.entries.count { it.file != null })
+    }
+
+    @Test
+    fun `escolhe uma voz que esteja no celular`() {
+        val both: (VoicePack) -> Boolean = { true }
+        val brazil: (VoicePack) -> Boolean = { it == VoicePack.BRAZIL }
+        val world: (VoicePack) -> Boolean = { it == VoicePack.WORLD }
+        assertEquals(Voice.VITOR, Voice.pick("VITOR", both))
+        assertEquals("quem nunca escolheu continua com a de antes", Voice.F5, Voice.pick(null, both))
+        assertEquals(Voice.CLARICE, Voice.pick(null, brazil))
+        assertEquals("a escolhida foi apagada", Voice.CLARICE, Voice.pick("M5", brazil))
+        assertEquals(Voice.F5, Voice.pick("OTAVIO", world))
+        assertEquals(null, Voice.pick("OTAVIO") { false })
+    }
+
+    @Test
+    fun `texto para as vozes brasileiras`() {
+        assertEquals("Às quinze horas, custa dezesseis reais.", Supertonic.plain("Às 15h , custa R$ 16"))
+        assertEquals("", Supertonic.plain("..."))
+        assertEquals(listOf("Pronto, marquei.", "Até mais!"), Supertonic.sentences("Pronto, marquei. Até mais!"))
     }
 }
