@@ -491,7 +491,9 @@ class VoiceService : Service() {
     private fun write(order: NoteOrder.Write, asked: String) {
         val title = order.note
         val old = title?.let { notes.titled(it) }.orEmpty()
-        val same = old.filter { Notes.key(it.title) == Notes.key(title!!) }
+        val list = order.list || title != null && Note.isList(title)
+        // "Crie uma lista de compras" não mexe em uma nota de texto com o mesmo título.
+        val same = old.filter { Notes.key(it.title) == Notes.key(title!!) && (!order.new || it.list == list) }
         // Criar com um título que já existe continua a mesma nota, para não ficarem duas iguais.
         val note = if (order.new) same.firstOrNull() else old.singleOrNull() ?: same.firstOrNull()
         if (note == null && old.size > 1 && !order.new) {
@@ -501,66 +503,92 @@ class VoiceService : Service() {
         val text = order.text
         if (text == null) {
             remember(asked, "Anotou um ditado")
-            val how = "Pode ditar. Quando acabar, diga pronto."
-            return when {
-                note != null -> dictate(note.title, note, (if (order.new) "Essa nota já existe, vou continuar nela. " else "") + how)
-                title != null -> dictate(title, null, how)
-                else -> askTitle()
-            }
+            return if (note == null && title == null) askTitle(list) else begin(title.orEmpty(), note, note?.list ?: list, order.new)
         }
         val name = note?.title ?: title.orEmpty()
-        val lines = if (Note.isList(name)) NoteParser.items(text) else listOf(text)
-        val saved = if (note != null) notes.append(note, lines) else notes.put(name, lines.joinToString("\n"))
+        val lines = if (note?.list ?: list) NoteParser.items(text) else listOf(text)
+        val saved = if (note != null) notes.append(note, lines) else notes.put(name, lines.joinToString("\n"), list = list)
+        if (order.new) showNote(saved)
         remember(asked, "Anotou")
         Status.update { copy(board = listOf(saved.title.ifEmpty { "Anotado" }) + lines.take(2)) }
-        val where = if (saved.title.isEmpty()) "" else if (note == null) " em uma nota nova, ${saved.title}" else " na ${saved.called}"
+        val where = if (saved.title.isEmpty()) "" else if (note == null) " em uma ${if (list) "lista" else "nota"} nova, ${saved.title}" else " na ${saved.called}"
         say("Anotei$where: ${lines.joinToString(", ").trimEnd('.')}.", Status.Scene.BOARD)
     }
 
-    private fun askTitle(again: Boolean = false): Unit = say(if (again) "Não entendi. Qual é o título?" else "Qual é o título?", Status.Scene.TALK) {
+    /** Mostra na tela a nota que está sendo escrita, se o celular estiver desbloqueado. */
+    private fun showNote(note: Note) {
+        if (!locked() && ClockControl.canOpenApps(this)) MainActivity.openNotes(this, note.id)
+    }
+
+    /** Começa um ditado. A nota com título já nasce antes, para aparecer na tela enquanto a pessoa fala. */
+    private fun begin(title: String, old: Note?, list: Boolean, new: Boolean) {
+        val note = old ?: if (title.isEmpty()) null else notes.put(title, "", list = list)
+        Notes.dictating = note?.id
+        note?.let(::showNote)
+        val known = if (new && old != null) "Essa ${if (list) "lista" else "nota"} já existe, vou continuar nela. " else ""
+        val how = if (list) "Pode dizer os itens." else "Pode ditar o texto."
+        dictate(title, note, "$known$how Quando acabar, diga pronto.", list, fresh = old == null)
+    }
+
+    private fun askTitle(list: Boolean, again: Boolean = false): Unit = say(
+        (if (again) "Não entendi. " else "") + if (list) "Qual é o nome da lista?" else "Qual é o título?", Status.Scene.TALK,
+    ) {
         hear { text, _ ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             val title = if (text == null) "" else NoteParser.title(text)
             when {
                 locked() && !prefs.writeNotesLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
-                text == null && !again -> askTitle(again = true)
+                text == null && !again -> askTitle(list, again = true)
                 title == null -> say("Tudo bem, não anotei nada.", Status.Scene.TALK)
                 else -> runCatching {
-                    val old = notes.all().firstOrNull { title.isNotEmpty() && it.title.isNotEmpty() && Notes.key(it.title) == Notes.key(title) }
-                    dictate(title, old, (if (old != null) "Essa nota já existe, vou continuar nela. " else "") + "Agora dite o texto. Quando acabar, diga pronto.")
+                    val kind = list || Note.isList(title)
+                    val old = notes.all().firstOrNull { title.isNotEmpty() && it.title.isNotEmpty() && it.list == kind && Notes.key(it.title) == Notes.key(title) }
+                    begin(title, old, kind, new = true)
                 }.onFailure(::notesFailed)
             }
         }
     }
 
-    /** Cada fala vira uma linha, já gravada, até a pessoa dizer "pronto" ou se calar. */
-    private fun dictate(title: String, note: Note?, prompt: String, count: Int = 0, silent: Boolean = false, before: Note? = null): Unit = say(prompt, Status.Scene.TALK) {
+    /**
+     * Cada fala é gravada na hora, até a pessoa dizer "pronto" ou se calar. Em uma lista ela vira itens; em um texto, a frase seguinte.
+     * Com [fresh], a nota nasceu neste ditado.
+     */
+    private fun dictate(
+        title: String, note: Note?, prompt: String, list: Boolean, count: Int = 0, silent: Boolean = false, before: Note? = null, fresh: Boolean = false,
+    ): Unit = say(prompt, Status.Scene.TALK) {
         hear { text, error ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+            Notes.dictating = note?.id
             when {
                 locked() && !prefs.writeNotesLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
-                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", count, silent = true, before)
+                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", list, count, silent = true, before, fresh)
                 text != null && count > 0 && note != null && NoteParser.undoes(text) -> runCatching {
-                    if (before == null) return@runCatching dictate(title, note, "Só consigo apagar a última frase. O que mais?", count)
-                    dictate(title, notes.put(note.title, before.body, note.id), "Apaguei. O que mais?", count)
+                    if (before == null) return@runCatching dictate(title, note, "Só consigo apagar ${if (list) "o último item" else "a última frase"}. O que mais?", list, count, fresh = fresh)
+                    dictate(title, notes.put(note.title, before.body, note.id), "Apaguei. O que mais?", list, count, fresh = fresh)
                 }.onFailure(::notesFailed)
                 text == null || NoteParser.endsDictation(text) -> runCatching {
                     // Só o título também vale: a nota fica pronta para completar depois.
-                    val saved = note ?: if (title.isEmpty()) null else notes.put(title, "")
+                    val saved = note?.let { notes.get(it.id) }
                     say(
                         when {
                             saved == null -> "Tudo bem, não anotei nada."
                             count > 0 -> "Pronto. Guardei a ${saved.called}."
-                            note == null -> "Pronto. Criei a ${saved.called}, ainda sem texto."
+                            fresh -> "Pronto. Criei a ${saved.called}, ainda ${if (list) "sem itens" else "sem texto"}."
                             else -> "Tudo bem, a ${saved.called} ficou como estava."
                         },
                         Status.Scene.TALK,
                     )
                 }.onFailure(::notesFailed)
                 else -> runCatching {
-                    val lines = if (Note.isList(title)) NoteParser.items(text) else listOfNotNull(NoteParser.tidy(text))
-                    val saved = if (note != null) notes.append(note, lines) else notes.put(title, lines.joinToString("\n"))
-                    dictate(title, saved, "Anotei. O que mais?", count + lines.size, before = note ?: saved.copy(body = ""))
+                    val lines = if (list) NoteParser.items(text) else listOfNotNull(NoteParser.tidy(text))
+                    val old = note?.let { notes.get(it.id) }
+                    val saved = when {
+                        old == null -> notes.put(title, lines.joinToString("\n"), list = list).also { if (note == null) showNote(it) }
+                        // As frases de um mesmo ditado seguem no mesmo parágrafo.
+                        !list && count > 0 && lines.isNotEmpty() -> notes.extend(old, lines[0])
+                        else -> notes.append(old, lines)
+                    }
+                    dictate(title, saved, "Anotei. O que mais?", list, count + lines.size, before = old ?: saved.copy(body = ""), fresh = fresh)
                 }.onFailure(::notesFailed)
             }
         }
@@ -632,11 +660,11 @@ class VoiceService : Service() {
         if (order.note == null && said != null) return eraseAnywhere(said, asked)
         val note = pick(order.note ?: NoteParser.HERE, asked) ?: return
         when {
-            order.clear && note.lines.isEmpty() -> say("A ${note.called} já está sem texto.", Status.Scene.TALK)
-            order.clear -> confirmErase("Isso apaga todo o texto da ${note.called}. Posso apagar?", asked, "Limpou uma nota") { rewrite(note, "") }
+            order.clear && note.lines.isEmpty() -> say("A ${note.called} já está ${if (note.list) "sem itens" else "sem texto"}.", Status.Scene.TALK)
+            order.clear -> confirmErase("Isso apaga ${if (note.list) "todos os itens" else "todo o texto"} da ${note.called}. Posso apagar?", asked, "Limpou uma nota") { rewrite(note, "") }
             order.line != null -> {
                 val (line, left) = NoteEdit.line(note, order.line)
-                    ?: return say("A ${note.called} não tem essa linha.", Status.Scene.TALK)
+                    ?: return say("A ${note.called} não tem ${if (note.list) "esse item" else "essa frase"}.", Status.Scene.TALK)
                 confirmErase("${line.trimEnd('.')}, da ${note.called}. Posso apagar?", asked, "Apagou uma linha de uma nota") { rewrite(note, left) }
             }
             said == null -> confirmErase("Vou apagar a ${note.called}, inteira. Posso?", asked, "Apagou uma nota") { notes.remove(listOf(note)) }
@@ -646,7 +674,7 @@ class VoiceService : Service() {
                 if (spots.isEmpty() && order.note == NoteParser.HERE && Notes.open == null) return eraseAnywhere(said, asked)
                 if (spots.isNotEmpty()) return eraseSpots(spots, said, asked)
                 val some = note.lines.take(3).joinToString("; ") { it.trimEnd('.') }
-                say("Não encontrei $said na ${note.called}. " + if (some.isEmpty()) "Ela está sem texto." else "Nela está escrito: $some.", Status.Scene.TALK)
+                say("Não encontrei $said na ${note.called}. " + if (some.isEmpty()) "Ela está ${if (note.list) "sem itens" else "sem texto"}." else "Nela está escrito: $some.", Status.Scene.TALK)
             }
         }
     }
@@ -1070,6 +1098,7 @@ class VoiceService : Service() {
     }
 
     private fun finishTurn() {
+        Notes.dictating = null
         audio.abandonAudioFocusRequest(focus)
         if (reciting) {
             reciting = false

@@ -30,9 +30,12 @@ import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -81,6 +84,9 @@ class MainActivity : Activity() {
 
     /** A nota aberta; nula enquanto uma nova não tem nada escrito. */
     private var noteId: Long? = null
+
+    /** O tipo da nota aberta: lista de itens ou texto livre. */
+    private var noteList = false
 
     /** Grava o que está sendo escrito na nota aberta. */
     private var keepNote: () -> Unit = {}
@@ -133,6 +139,7 @@ class MainActivity : Activity() {
         )
         step = savedInstanceState?.getInt("step") ?: 0
         noteId = savedInstanceState?.getLong("note", 0)?.takeIf { it != 0L }
+        noteList = savedInstanceState?.getBoolean("list") == true
         val saved = savedInstanceState?.getString("screen")?.let(Screen::valueOf)
         val asked = if (savedInstanceState == null) asked(intent) else null
         show(saved ?: asked ?: if (prefs.setupDone) Screen.HOME else Screen.SETUP)
@@ -158,6 +165,7 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putString("screen", screen.name)
         outState.putInt("step", step)
+        outState.putBoolean("list", noteList)
         noteId?.let { outState.putLong("note", it) }
     }
 
@@ -546,10 +554,17 @@ class MainActivity : Activity() {
         val times = Recitals(this).all().sortedBy { it.next }
         update = { if (Notes.version to Recitals.version != seen) show(Screen.NOTES) }
         return page {
-            addView(titleRow("Notas", ui.button("Nova nota", height = 44) { openNote(null) }))
+            addView(titleRow("Notas", null))
+            addView(
+                ui.row(8).apply {
+                    addView(ui.button("Nova nota", height = 44) { openNote(null) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ui.button("Nova lista", height = 44) { openNote(null, list = true) }, LinearLayout.LayoutParams(0, -2, 1f))
+                },
+                ui.wide(),
+            )
             if (all.isEmpty()) {
                 addView(ui.centered("Nenhuma nota ainda.", 18f), ui.wide().apply { topMargin = ui.dp(60) })
-                addView(ui.centered("Toque em Nova nota ou diga “crie uma nota chamada viagem”.", color = ui.skin.soft))
+                addView(ui.centered("Nota é para texto livre. Diga “crie uma nota chamada ideias”.\n\nLista é para itens, um embaixo do outro. Diga “crie uma lista de compras”.", color = ui.skin.soft))
             }
             if (times.isNotEmpty()) addView(timesCard(times))
             all.forEach { note ->
@@ -558,7 +573,7 @@ class MainActivity : Activity() {
                         if (note.title.isNotEmpty()) addView(ui.heading(note.title, 20f, ui.skin.ink))
                         if (note.lines.isNotEmpty()) {
                             addView(
-                                ui.text(note.lines.joinToString("\n"), 16f, 500, ui.skin.ink).apply {
+                                ui.text(if (note.list) note.shown else note.lines.joinToString("\n"), 16f, 500, ui.skin.ink).apply {
                                     maxLines = 4
                                     ellipsize = TextUtils.TruncateAt.END
                                 },
@@ -576,16 +591,19 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openNote(id: Long?) {
+    private fun openNote(id: Long?, list: Boolean = false) {
         noteId = id
+        noteList = list
         show(Screen.NOTE)
     }
 
-    /** Título e corpo, gravados sozinhos enquanto a pessoa escreve. */
+    /** Título e texto livre, ou título e itens, gravados sozinhos enquanto a pessoa escreve. */
     private fun note(): View {
         val notes = Notes(this)
         val old = noteId?.let(notes::get)
-        if (old == null) noteId = null
+        if (old == null) noteId = null else noteList = old.list
+        val list = noteList
+        val items = if (list) Items(old?.lines.orEmpty()) else null
         val title = writing("Título", 22f, 800).apply {
             setText(old?.title.orEmpty())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -597,10 +615,10 @@ class MainActivity : Activity() {
             minLines = 10
             gravity = Gravity.TOP
         }
-        var kept = title.text.toString() to body.text.toString()
+        fun now() = title.text.toString() to (items?.text() ?: body.text.toString())
+        var kept = now()
         var seen = Notes.version to Recitals.version
         var ticks = 0
-        fun now() = title.text.toString() to body.text.toString()
         keepNote = {
             val (head, text) = now()
             if (kept != now() && (noteId != null || head.isNotBlank() || text.isNotBlank())) {
@@ -609,7 +627,7 @@ class MainActivity : Activity() {
                     noteId = null
                     RecitalReceiver.check(this)
                 } else {
-                    noteId = notes.put(head, text, noteId).id
+                    noteId = notes.put(head, text, noteId, list).id
                 }
                 kept = now()
                 seen = Notes.version to Recitals.version
@@ -624,11 +642,11 @@ class MainActivity : Activity() {
             }
         }
         return page {
-            addView(titleRow("Nota", ui.button("Pronto", height = 44) { show(Screen.NOTES) }))
+            addView(titleRow(if (list) "Lista" else "Nota", ui.button("Pronto", height = 44) { show(Screen.NOTES) }))
             addView(
                 ui.paper(4).apply {
                     addView(title, ui.wide())
-                    addView(body, ui.wide())
+                    addView(items?.view ?: body, ui.wide())
                 },
                 ui.wide(),
             )
@@ -642,6 +660,82 @@ class MainActivity : Activity() {
                 ui.wide(),
             )
             addView(ui.button("Marcar hora para ler", height = 44) { saved(notes)?.let { pickTime(it.id) } }, ui.wide())
+            addView(
+                ui.button(if (list) "Transformar em texto" else "Transformar em lista", height = 44) {
+                    keepNote()
+                    noteId?.let(notes::get)?.let { notes.put(it.title, it.body, it.id, !list) }
+                    keepNote = {}
+                    noteList = !list
+                    show(Screen.NOTE)
+                },
+                ui.wide(),
+            )
+        }.also { page ->
+            // Durante um ditado, a tela acompanha o que acabou de ser escrito.
+            if (old != null && old.id == Notes.dictating) (page as ScrollView).post { page.scrollTo(0, page.getChildAt(0).height) }
+        }
+    }
+
+    /** Os itens de uma lista, um embaixo do outro. Enter cria o próximo. */
+    private inner class Items(lines: List<String>) {
+        private val rows = ui.column()
+        val view = ui.column(4).apply {
+            addView(rows, ui.wide())
+            addView(ui.button("Adicionar item", height = 44) { add("", focus = true) }, ui.wide())
+        }
+
+        init {
+            lines.ifEmpty { listOf("") }.forEach { add(it.trim()) }
+        }
+
+        private fun fields() = (0 until rows.childCount).map { (rows.getChildAt(it) as LinearLayout).getChildAt(1) as EditText }
+
+        fun text() = fields().map { it.text.toString().replace('\n', ' ').trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+
+        private fun add(text: String, at: Int = rows.childCount, focus: Boolean = false) {
+            val row = ui.row()
+            val field = writing("Item", 17f, 500).apply {
+                setText(text)
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                imeOptions = EditorInfo.IME_ACTION_NEXT
+                // Um item comprido quebra a linha na tela, mas continua um só.
+                setHorizontallyScrolling(false)
+                maxLines = Int.MAX_VALUE
+                setOnEditorActionListener { _, action, event ->
+                    if (action != EditorInfo.IME_ACTION_NEXT && event?.action != KeyEvent.ACTION_DOWN) return@setOnEditorActionListener false
+                    add("", rows.indexOfChild(row) + 1, focus = true)
+                    true
+                }
+                setOnKeyListener { _, code, event ->
+                    val erases = code == KeyEvent.KEYCODE_DEL && event.action == KeyEvent.ACTION_DOWN && this.text.isEmpty() && rows.childCount > 1
+                    if (erases) remove(row)
+                    erases
+                }
+            }
+            row.addView(ui.text("•", 20f, 800, ui.skin.ink).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(ui.dp(22), -2))
+            row.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(
+                ui.text("×", 22f, 500, ui.skin.ink).apply {
+                    gravity = Gravity.CENTER
+                    contentDescription = "Apagar item"
+                    setOnClickListener { remove(row) }
+                },
+                LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)),
+            )
+            rows.addView(row, at, ui.wide())
+            if (!focus) return
+            field.requestFocus()
+            getSystemService(InputMethodManager::class.java).showSoftInput(field, 0)
+        }
+
+        private fun remove(row: View) {
+            val at = rows.indexOfChild(row)
+            rows.removeView(row)
+            if (rows.childCount == 0) return add("")
+            fields()[(at - 1).coerceAtLeast(0)].run {
+                requestFocus()
+                setSelection(text.length)
+            }
         }
     }
 
@@ -728,7 +822,7 @@ class MainActivity : Activity() {
     private fun sendNote(note: Note) = open(
         Intent.createChooser(
             Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, note.name)
-                .putExtra(Intent.EXTRA_TEXT, listOf(note.title, note.body).filter { it.isNotEmpty() }.joinToString("\n")),
+                .putExtra(Intent.EXTRA_TEXT, listOf(note.title, note.shown).filter { it.isNotEmpty() }.joinToString("\n")),
             null,
         ),
     )

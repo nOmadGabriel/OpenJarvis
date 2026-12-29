@@ -6,17 +6,21 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Locale
 
-/** Uma nota independente, com título e corpo. Um dos dois pode ficar vazio. */
-data class Note(val id: Long, val title: String, val body: String, val changed: Long) {
+/** Uma nota independente, com título e corpo. Um dos dois pode ficar vazio. Em uma [list], cada linha é um item; senão, é texto livre. */
+data class Note(val id: Long, val title: String, val body: String, val changed: Long, val list: Boolean = false) {
     val lines get() = body.lines().filter { it.isNotBlank() }
 
     /** O título ou, sem ele, o começo do texto. */
     val name get() = title.ifEmpty { lines.firstOrNull().orEmpty().let { if (it.length > 40) it.take(40).trimEnd() + "…" else it } }
 
-    /** Como chamá-la no meio de uma frase: "nota Viagem", "lista de compras". */
-    val called get() = if (isList(title)) title.replaceFirstChar(Char::lowercase) else "nota ${name.trimEnd('.')}"
+    /** Como chamá-la no meio de uma frase: "nota Viagem", "lista de compras", "lista Convidados". */
+    val called get() = if (list && isList(title)) title.replaceFirstChar(Char::lowercase) else "${if (list) "lista" else "nota"} ${name.trimEnd('.')}".trimEnd()
+
+    /** O corpo como aparece fora da edição, com um marcador em cada item. */
+    val shown get() = if (list) lines.joinToString("\n") { "• ${it.trim()}" } else body
 
     companion object {
+        /** O título já diz que é uma lista. */
         fun isList(title: String) = Regex("listas?\\b.*").matches(AppointmentParser.fold(title))
     }
 }
@@ -32,11 +36,11 @@ class Notes(private val file: File) {
 
     fun get(id: Long): Note? = read().firstOrNull { it.id == id }
 
-    /** Grava uma nota nova ou, com [id], muda a que existe. */
-    fun put(title: String, body: String, id: Long? = null): Note = synchronized(LOCK) {
+    /** Grava uma nota nova ou, com [id], muda a que existe. Sem [list], o tipo fica como estava ou, em uma nova, sai do título. */
+    fun put(title: String, body: String, id: Long? = null, list: Boolean? = null): Note = synchronized(LOCK) {
         val now = read()
         val time = maxOf(System.currentTimeMillis(), (now.maxOfOrNull { it.changed } ?: 0) + 1)
-        val note = Note(id ?: maxOf(time, (now.maxOfOrNull { it.id } ?: 0) + 1), title.replace(Regex("\\s+"), " ").trim(), body.trimEnd(), time)
+        val note = Note(id ?: maxOf(time, (now.maxOfOrNull { it.id } ?: 0) + 1), title.replace(Regex("\\s+"), " ").trim(), body.trimEnd(), time, list ?: now.firstOrNull { it.id == id }?.list ?: Note.isList(title))
         save(now.filter { it.id != note.id } + note)
         return note
     }
@@ -45,6 +49,14 @@ class Notes(private val file: File) {
     fun append(note: Note, texts: List<String>): Note = synchronized(LOCK) {
         val now = get(note.id) ?: note
         return put(now.title, (listOf(now.body).filter { it.isNotEmpty() } + texts).joinToString("\n"), now.id)
+    }
+
+    /** Segue o texto na mesma linha, como uma frase depois da outra. */
+    fun extend(note: Note, text: String): Note = synchronized(LOCK) {
+        val now = get(note.id) ?: note
+        val before = now.body.trimEnd()
+        val dot = if (before.lastOrNull()?.isLetterOrDigit() == true) "." else ""
+        return put(now.title, if (before.isEmpty()) text else "$before$dot $text", now.id)
     }
 
     fun remove(gone: List<Note>): Unit = synchronized(LOCK) {
@@ -56,10 +68,13 @@ class Notes(private val file: File) {
     fun titled(said: String): List<Note> {
         val all = all()
         val key = key(said)
-        if (key.isEmpty()) return all.filter { said.isNotBlank() && Note.isList(said) && Note.isList(it.title) }
+        val list = Note.isList(said)
+        // "A lista", sem dizer qual: a que está aberta ou, sem nenhuma aberta, todas.
+        if (key.isEmpty()) return if (list) all.filter { it.list }.let { lists -> lists.filter { it.id == open }.ifEmpty { lists } } else emptyList()
         if (said == NoteParser.HERE) return listOfNotNull(open?.let(::get) ?: all.firstOrNull())
         val named = all.filter { it.title.isNotEmpty() }
-        return named.filter { key(it.title) == key }
+        // Com o mesmo título em uma nota e em uma lista, vale o tipo que a pessoa disse.
+        return named.filter { key(it.title) == key }.let { same -> same.filter { it.list == list }.ifEmpty { same } }
             .ifEmpty { if (said == NoteParser.LAST) all.take(1) else named.filter { note -> key.split(' ').all { word -> key(note.title).split(' ').any { NoteEdit.same(it, word) } } } }
     }
 
@@ -74,7 +89,10 @@ class Notes(private val file: File) {
         file.readLines().mapNotNull { line ->
             val p = line.split('\t')
             val id = p[0].toLongOrNull()
-            if (p.size == 4 && id != null) Note(id, unescape(p[2]), unescape(p[3]), p[1].toLongOrNull() ?: id) else null
+            // Até a 0.15 não havia o tipo: era lista a que tinha isso no título.
+            if (p.size !in 4..5 || id == null) return@mapNotNull null
+            val title = unescape(p[2])
+            Note(id, title, unescape(p[3]), p[1].toLongOrNull() ?: id, if (p.size == 5) p[4] == "lista" else Note.isList(title))
         }
     }
 
@@ -89,6 +107,10 @@ class Notes(private val file: File) {
         /** A nota aberta na tela, a que a pessoa chama de "essa nota". */
         @Volatile
         var open: Long? = null
+
+        /** A nota que está sendo ditada agora. */
+        @Volatile
+        var dictating: Long? = null
 
         /** Muda a cada gravação, para a tela aberta se atualizar. */
         @Volatile
@@ -108,7 +130,7 @@ class Notes(private val file: File) {
         /** Escreve ao lado e troca, para uma falha no meio não perder o que já havia. */
         private fun write(file: File, items: List<Note>) {
             val next = File(file.path + ".novo")
-            next.writeText(items.joinToString("") { "${it.id}\t${it.changed}\t${escape(it.title)}\t${escape(it.body)}\n" })
+            next.writeText(items.joinToString("") { "${it.id}\t${it.changed}\t${escape(it.title)}\t${escape(it.body)}\t${if (it.list) "lista" else "texto"}\n" })
             check(next.renameTo(file)) { "Notas não gravadas" }
         }
 
@@ -119,7 +141,7 @@ class Notes(private val file: File) {
             val items = old.readLines().map { it.split('\t') }.filter { it.size == 3 && it[0].toLongOrNull() != null }
             val lists = items.filter { it[1].isNotEmpty() }.groupBy { it[1] }
             val notes = items.filter { it[1].isEmpty() }.map { Note(it[0].toLong(), "", it[2], it[0].toLong()) } +
-                lists.map { (list, some) -> Note(some[0][0].toLong(), "Lista $list", some.joinToString("\n") { it[2] }, some.last()[0].toLong()) }
+                lists.map { (list, some) -> Note(some[0][0].toLong(), "Lista $list", some.joinToString("\n") { it[2] }, some.last()[0].toLong(), list = true) }
             // As leituras marcadas apontavam para o nome da lista; as das anotações soltas seguem só com elas.
             val times = File(folder, "leituras.tsv")
             if (times.exists()) {
@@ -165,8 +187,8 @@ class Notes(private val file: File) {
 
 /** Pedidos ao bloco de notas. [note] é o título dito, ou [NoteParser.LAST]; nulo quando a pessoa não falou de nenhuma. */
 sealed interface NoteOrder {
-    /** Sem [text], ele pede para ditar. Com [new], cria a nota; senão, continua a que tiver esse título. */
-    data class Write(val note: String? = null, val text: String? = null, val new: Boolean = false) : NoteOrder
+    /** Sem [text], ele pede para ditar. Com [new], cria a nota, ou uma lista com [list]; senão, continua a que tiver esse título. */
+    data class Write(val note: String? = null, val text: String? = null, val new: Boolean = false, val list: Boolean = false) : NoteOrder
     data class Read(val note: String? = null, val open: Boolean = false) : NoteOrder
     /** Só os títulos. */
     data object Titles : NoteOrder
@@ -228,8 +250,17 @@ object NoteParser {
     /** "Na nota compras, apague o leite", "abra a nota compras e apague o leite". */
     private val before = rule("^ *(?:(?:abr[ae]|abrir|acess[ae]r?|va em|vai em|na|no|da|do|em) )$MY(?:$PAD|$ONE|nota) (?:e )?(?=$DROP(?: |$))")
     private const val MAKE = "(?:cri(?:a|e|ar)|fa(?:z|ca|zer)|tom[ae]r?|comec(?:a|e|ar)|inici[ae]r?|adicion[ae]r?)"
-    private val create = rule("$PLEASE(?:$MAKE (?:a )?|abr(?:a|e|ir) (?=uma |nova ))?(?:uma )?(?:nova )?(?:nota|anotacao)(?: nova)?(?= |$)")
-    private val createList = rule("$PLEASE$MAKE (?:uma |a )?(?:nova )?$LIST(?: com (.+))? *$")
+    private val create = rule("$PLEASE(?:$MAKE (?:a )?|abr(?:a|e|ir) (?=uma |nova ))?(?:uma )?(?:nova )?(?:nota|anotacao)(?: nova)?(?: (?:(?:de|em|com) )?texto(?: livre)?(?= *$| (?:$LINK|dizendo) )| livre)?(?= |$)")
+    private val createList = rule(
+        "$PLEASE(?:(?:$MAKE|abr(?:a|e|ir)(?= uma | nova ))(?: (?:para|pra) mim)? (?:uma |a )?(?:nova )?|(?:uma )?nova )" +
+            "(?:(?:nota|anotacao) (?:(?:em|de|tipo|como|no) )?(?:formato (?:de )?)?)?listas?(?: nova)?(?: vazia| em branco)?(?: (?:para|pra) mim)?(?= |$)",
+    )
+    private val named = rule("^ *(?:chamad[oa]|intitulad[oa]|com (?:o )?(?:titulo|nome)(?: de)?|que (?:se )?chama|de nome)(?= )")
+    private val about = rule("^ *(?:d[aeo]s?|para|pra|pro|sobre) ")
+    private val listBody = rule("(?:^| )(?:(?:e )?(?:com|dizendo|escrito|que tem)(?: (?:os|as|estes|esses) (?:itens|nomes|coisas))?|e (?:anot[ae]|escrev[ae]|coloc[ae]|coloque|adicion[ae])(?: nela)?)(?= )")
+
+    /** "Lista chamada Convidados" e "lista Convidados" passam a "lista de Convidados". */
+    private val listNamed = Regex("\\b(listas?) (?:chamad[oa]|intitulad[oa]|com (?:o )?(?:t[ií]tulo|nome)(?: de)?|que (?:se )?chama|de nome) +", RegexOption.IGNORE_CASE)
     private val titled = rule("^ *(?:$LINK)(?= )")
     private val body = rule(" (?:e )?(?:dizendo|escrito|escrevendo|(?:com|e) (?:o )?(?:texto|corpo|conteudo)|(?:e )?no corpo|e (?:escrev[ae]|anot[ae])(?: nela)?|que diz)(?: que)?(?= |$)")
 
@@ -298,9 +329,11 @@ object NoteParser {
     private val split = Regex(" *[,;] *(?:e +)?| +e +(?=\\S)")
 
     /** [titles] são os títulos que existem: ajudam a saber onde um deles acaba. */
-    fun parse(spoken: String, now: LocalDateTime, titles: List<String> = emptyList()): NoteOrder? {
+    fun parse(said: String, now: LocalDateTime, titles: List<String> = emptyList()): NoteOrder? {
+        if (music.containsMatchIn(Said(said).soft)) return null
+        Said(said).let { if (it.take(createList) != null) return createList(it) }
+        val spoken = listNames(said, titles)
         val text = Said(spoken)
-        if (music.containsMatchIn(text.soft)) return null
         val known = titles.map(Notes::key).toSet()
         val one = askOne.find(text.soft)?.let { match -> one(match) { text.part(it) } to match }
         removal(spoken, titles)?.let { return it }
@@ -311,9 +344,6 @@ object NoteParser {
         val opens = opening.containsMatchIn(text.soft)
         ask.find(text.soft)?.let { return reading(null, opens, it) }
         if (askLast.matches(text.soft)) return if (opens) NoteOrder.Open(HERE) else NoteOrder.Read(HERE)
-        createList.find(text.soft)?.let { match ->
-            return NoteOrder.Write(tidy(text.part(match.groups[1]!!.range)), match.groups[2]?.let { tidy(text.part(it.range)) }, new = true)
-        }
         if (text.take(create) != null) return create(text)
         one?.let { (name, match) -> return reading(name, opens, match) }
         val writes = text.take(write) != null
@@ -337,6 +367,25 @@ object NoteParser {
     private fun one(match: MatchResult, first: Int = 1, part: (IntRange) -> String): String {
         if (match.groups[first] != null) return LAST
         return tidy(part((match.groups[first + 1] ?: match.groups[first + 2])!!.range)).orEmpty()
+    }
+
+    private fun listNames(said: String, titles: List<String>): String {
+        val spoken = said.replace(listNamed, "$1 de ")
+        val soft = Said(spoken)
+        val at = Regex("(?:^| )listas? +").findAll(soft.soft).firstOrNull { known(soft, it.range.last + 1, titles) != null } ?: return spoken
+        return soft.original.replaceRange(at.range.last..at.range.last, " de ")
+    }
+
+    /** O que vem depois de "crie uma lista": o nome, os itens, os dois ou nada. */
+    private fun createList(text: Said): NoteOrder {
+        if (text.soft.isBlank() || leadOnly.matches(text.soft)) return NoteOrder.Write(new = true, list = true)
+        val named = text.take(named) != null
+        // "De compras" faz parte do nome: "lista de compras".
+        val prefix = if (!named && about.containsMatchIn(text.soft)) "Lista " else ""
+        val at = listOfNotNull(listBody.find(text.soft)?.range, Regex("[:;,]").find(text.original)?.range).minByOrNull { it.first }
+        val title = tidy(if (at == null) text.original else text.original.substring(0, at.first))
+        val items = at?.let { tidy(text.original.substring(it.last + 1)) }
+        return NoteOrder.Write(title?.let { if (prefix.isEmpty()) it else prefix + it.replaceFirstChar(Char::lowercase) }, items, new = true, list = true)
     }
 
     /** O que vem depois de "crie uma nota": o título, o texto, os dois ou nada. */

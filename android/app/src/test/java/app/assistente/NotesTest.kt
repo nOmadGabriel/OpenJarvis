@@ -42,13 +42,76 @@ class NotesTest {
         check("Crie uma nota chamada Viagem: levar passaporte", Write("Viagem", "Levar passaporte", new = true))
         check("crie uma nota chamada viagem dizendo levar passaporte", Write("Viagem", "Levar passaporte", new = true))
         check("crie uma nota com título Viagem e texto levar passaporte, e meias", Write("Viagem", "Levar passaporte, e meias", new = true))
-        check("crie uma lista de compras", Write("Lista de compras", new = true))
-        check("crie uma lista de compras com leite e ovos", Write("Lista de compras", "Leite e ovos", new = true))
+        check("crie uma lista de compras", Write("Lista de compras", new = true, list = true))
+        check("crie uma lista de compras com leite e ovos", Write("Lista de compras", "Leite e ovos", new = true, list = true))
         assertEquals("Viagem", NoteParser.title("viagem"))
         assertEquals("Viagem de férias", NoteParser.title("o título é viagem de férias."))
         listOf("sem título", "não precisa", "não", "pode ser sem título").forEach { assertEquals(it, "", NoteParser.title(it)) }
         assertEquals(null, NoteParser.title("cancela"))
         assertEquals("Não esquecer", NoteParser.title("não esquecer"))
+    }
+
+    @Test
+    fun `lista ou texto livre`() {
+        fun list(title: String? = null, items: String? = null) = Write(title, items, new = true, list = true)
+        listOf("crie uma lista", "Abra uma lista", "abre uma nova lista", "nova lista", "faça uma lista pra mim", "quero criar uma lista", "crie uma nota em formato de lista",
+            "abra uma nota de lista", "crie para mim uma lista",
+        ).forEach { check(it, list()) }
+        listOf("crie uma nota", "Abra uma nota", "abra uma nova nota", "crie uma nota de texto", "abra uma nota de texto livre", "nota nova").forEach { check(it, Write(new = true)) }
+        check("abra uma lista de compras", list("Lista de compras"))
+        check("crie uma lista de tarefas da semana", list("Lista de tarefas da semana"))
+        check("crie uma lista chamada Convidados", list("Convidados"))
+        check("crie uma lista com o título Convidados com Ana e João", list("Convidados", "Ana e João"))
+        check("crie uma lista para o churrasco", list("Lista para o churrasco"))
+        check("crie uma lista de compras: leite, ovos e pão", list("Lista de compras", "Leite, ovos e pão"))
+        check("crie uma lista de compras e anote leite e ovos", list("Lista de compras", "Leite e ovos"))
+        check("crie uma lista com leite e ovos", list(null, "Leite e ovos"))
+        check("abra uma nota chamada Discurso", Write("Discurso", new = true))
+        check("crie uma nota de texto chamada Discurso", Write("Discurso", new = true))
+        check("crie uma nota sobre textos antigos", Write("Textos antigos", new = true))
+        check("abra a lista de compras", Open("Lista de compras"))
+        check("abra a lista chamada convidados", Open("Lista de convidados"))
+        check("leia a lista convidados", Read("Lista de convidados"), "Convidados")
+        check("anote Ana e João na lista convidados", Write("Lista de convidados", "Ana e João"), "Convidados")
+        check("tire o João da lista convidados", Erase("Lista de convidados", "João"), "Convidados")
+        check("abra a lista telefônica", null)
+        check("crie uma lista de reprodução", null)
+    }
+
+    @Test
+    fun `cada nota guarda o seu tipo`() {
+        val file = File.createTempFile("blocos", ".tsv")
+        file.writeText("1\t1\tLista de compras\tLeite\n2\t2\tViagem\tMala\n")
+        val notes = Notes(file)
+        assertEquals("as antigas ganham o tipo pelo título", listOf(false, true), notes.all().map { it.list })
+        val guests = notes.put("Convidados", "Ana\nJoão", list = true)
+        val speech = notes.put("Convidados", "Olá a todos", list = false)
+        assertTrue(Notes(file).get(guests.id)!!.list)
+        assertTrue("mudar o texto não muda o tipo", notes.append(guests, listOf("Rui")).list)
+        assertEquals("lista Convidados", guests.called)
+        assertEquals("nota Convidados", speech.called)
+        assertEquals(listOf(guests.id), notes.titled("Lista de convidados").map { it.id })
+        assertEquals(listOf(speech.id), notes.titled("Convidados").map { it.id })
+        assertEquals(2, notes.titled("Lista").size)
+        assertEquals("• Ana\n• João", guests.shown)
+        assertFalse(notes.put("Lista de compras", "", 1, list = false).list)
+        assertEquals("Olá a todos. Boa noite", notes.extend(speech, "Boa noite").body)
+        assertEquals("Tudo bem? Sim", notes.extend(notes.put("X", "Tudo bem?"), "Sim").body)
+        file.delete()
+    }
+
+    @Test
+    fun `apaga uma frase do texto livre`() {
+        fun cut(body: String, said: String) = NoteEdit.find(Note(1, "", body, 0), said).single().let { NoteEdit.without(it, it.part) }
+        val text = "Bom dia. Comprei tinta azul. Vou pintar a sala"
+        assertEquals("Bom dia. Vou pintar a sala", cut(text, "tinta"))
+        assertEquals("Comprei tinta azul. Vou pintar a sala", cut(text, "bom dia"))
+        assertEquals("Bom dia. Comprei tinta azul.", cut(text, "pintar a sala"))
+        assertEquals("Leite. Pão", cut("Leite, ovos. Pão", "ovos"))
+        assertEquals("Oi. Ovos. Pão", cut("Oi. Leite, ovos. Pão", "leite"))
+        assertEquals("Vou pintar a sala" to "Bom dia. Comprei tinta azul.", NoteEdit.line(Note(1, "", text, 0), -1))
+        assertEquals("Bom dia." to "Comprei tinta azul. Vou pintar a sala", NoteEdit.line(Note(1, "", text, 0), 1))
+        assertEquals("em uma lista, o item inteiro", "Sr. João" to "Ana", NoteEdit.line(Note(1, "", "Ana\nSr. João", 0, list = true), 2))
     }
 
     @Test

@@ -45,7 +45,7 @@ object NoteEdit {
     private fun spots(note: Note, index: Int, line: String, asked: List<String>): List<Spot> {
         val folded = AppointmentParser.fold(line)
         val words = word.findAll(folded).filter { it.value !in small || it.value in asked }.toList()
-        val parts = parts(folded)
+        val parts = parts(folded, note.list)
         return (0..words.size - asked.size).filter { at -> asked.indices.all { same(words[at + it].value, asked[it]) } }.map { at ->
             val exact = words[at].range.first..words[at + asked.size - 1].range.last
             // O que foi dito pode passar por mais de um trecho, como em "leite e ovos".
@@ -57,7 +57,20 @@ object NoteEdit {
         }
     }
 
+    private val sentence = Regex("(?<=[.!?…]) +(?=\\S)")
+
+    /** Em um texto livre, cada frase é um pedaço; em uma lista, o item inteiro. */
+    private fun sentences(line: String, list: Boolean): List<IntRange> {
+        if (list) return listOf(line.indices)
+        val cuts = sentence.findAll(line).map { it.range }.toList()
+        return (listOf(0) + cuts.map { it.last + 1 }).zip(cuts.map { it.first - 1 } + listOf(line.lastIndex)) { a, b -> a..b }
+    }
+
     /** Os trechos entre vírgulas ou "e", sem os espaços. */
+    private fun parts(line: String, list: Boolean): List<IntRange> = sentences(line, list).flatMap { one ->
+        parts(line.substring(one)).map { it.first + one.first..it.last + one.first }
+    }
+
     private fun parts(line: String): List<IntRange> {
         val cuts = separator.findAll(line).map { it.range }.toList()
         val starts = listOf(line.indexOfFirst { it != ' ' }.coerceAtLeast(0)) + cuts.map { it.last + 1 }
@@ -72,9 +85,13 @@ object NoteEdit {
         val whole = range == spot.part
         val before = line.substring(0, range.first)
         val after = line.substring(range.last + 1)
+        val end = line[range.last].toString().takeIf { it in ".!?…" && after.isNotBlank() }.orEmpty()
         val left = when {
+            // Sai uma frase inteira, ou o começo dela, do meio de um texto.
+            whole && before.trimEnd().lastOrNull().let { it != null && it in ".!?…" } ->
+                before.trimEnd() + " " + NoteParser.capital(after.substring(separator.matchAt(after, 0)?.range?.let { it.last + 1 } ?: 0).trimStart())
             // Sai a separação de antes, para "leite, ovos e pão" virar "leite e pão"; no começo da linha, a de depois.
-            whole && before.isNotBlank() -> before.replace(Regex("(?: *[,;] *(?:e +)?| +e +)$"), "") + after
+            whole && before.isNotBlank() -> before.replace(Regex("(?: *[,;] *(?:e +)?| +e +)$"), "") + end + after
             whole -> after.substring(separator.matchAt(after, 0)?.range?.let { it.last + 1 } ?: 0)
             else -> before.trimEnd() + " " + after.trimStart()
         }.trim()
@@ -82,11 +99,14 @@ object NoteEdit {
         return lines.joinToString("\n")
     }
 
-    /** O texto sem a linha escrita de número [place], a partir de 1; -1 é a última. Nulo se não houver. */
+    /** O texto sem o item ou a frase de número [place], a partir de 1; -1 é a última. Nulo se não houver. */
     fun line(note: Note, place: Int): Pair<String, String>? {
         val lines = note.body.lines()
-        val written = lines.indices.filter { lines[it].isNotBlank() }
+        val written = lines.indices.filter { lines[it].isNotBlank() }.flatMap { i -> sentences(lines[i], note.list).map { i to it } }
         val at = written.getOrNull(if (place < 0) written.size + place else place - 1) ?: return null
-        return lines[at].trim() to lines.filterIndexed { i, _ -> i != at }.joinToString("\n")
+        val (row, range) = at
+        val line = lines[row]
+        val left = (line.substring(0, range.first).trimEnd() + " " + line.substring(range.last + 1).trimStart()).trim()
+        return line.substring(range).trim() to lines.mapIndexedNotNull { i, old -> if (i != row) old else left.ifEmpty { null } }.joinToString("\n")
     }
 }
