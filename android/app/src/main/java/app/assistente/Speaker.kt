@@ -28,6 +28,7 @@ class Speaker(
     private var phoneFailed = false
     private var waiting: (() -> Unit)? = null
     @Volatile private var current: Speech? = null
+    private var phoneTalk: Any? = null
     private var attributes = ATTRIBUTES
 
     init {
@@ -55,11 +56,38 @@ class Speaker(
     }
 
     /** [loud] sai pelo som do despertador, que toca também no silencioso. */
-    fun speak(text: String, id: String, loud: Boolean = false) {
+    fun speak(text: String, id: String, loud: Boolean = false) = open(id, loud).run {
+        add(text)
+        end()
+    }
+
+    /** Uma fala que pode receber o texto aos poucos. Use na thread principal. */
+    interface Talk {
+        fun add(text: String)
+
+        /** Não vem mais texto. Só depois disso a fala termina. */
+        fun end()
+    }
+
+    /** Começa uma fala antes de o texto inteiro existir. */
+    fun open(id: String, loud: Boolean = false): Talk {
         stop()
         attributes = if (loud) LOUD else ATTRIBUTES
-        val voice = prefs.voice ?: return usePhone(text, id)
-        current = Speech(text, id, voice, prefs.speed).also { it.start() }
+        val voice = prefs.voice
+        if (voice != null) return Speech(id, voice, prefs.speed).also { current = it; it.start() }
+        // A voz do celular fala tudo de uma vez, no fim.
+        return object : Talk {
+            private val all = StringBuilder()
+            private val mine = Any().also { phoneTalk = it }
+
+            override fun add(text: String) {
+                all.append(text).append('\n')
+            }
+
+            override fun end() {
+                if (phoneTalk === mine) usePhone(all.toString().trim(), id)
+            }
+        }
     }
 
     private fun usePhone(text: String, id: String) {
@@ -77,6 +105,7 @@ class Speaker(
 
     fun stop() {
         waiting = null
+        phoneTalk = null
         current?.alive = false
         current = null
         phone.stop()
@@ -88,48 +117,75 @@ class Speaker(
     }
 
     /** Prepara as frases em uma thread e toca em outra, para a voz começar antes de o texto acabar. */
-    private inner class Speech(private val text: String, private val id: String, private val voice: Voice, private val speed: Float) {
+    private inner class Speech(private val id: String, private val voice: Voice, private val speed: Float) : Talk {
         @Volatile var alive = true
         private val sound = attributes
         private val rate = voice.rate
         private val ready = LinkedBlockingQueue<FloatArray>()
+        private val texts = LinkedBlockingQueue<String>()
+        private val said = StringBuffer()
 
         /** O que ainda falta falar se a voz falhar no meio. */
         @Volatile private var failedFrom: String? = null
 
+        override fun add(text: String) = texts.put(text)
+
+        override fun end() = texts.put(NO_MORE)
+
+        /** O próximo texto, ou nulo se não vem mais nada. */
+        private fun next(): String? {
+            while (alive) {
+                val text = texts.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                if (text === NO_MORE) return null
+                said.append(text).append('\n')
+                return text
+            }
+            return null
+        }
+
         fun start() {
-            thread(name = "voz-preparo") {
-                // As brasileiras entregam o som enquanto fazem a frase, então ela não precisa ser cortada.
-                val phrases = if (voice.pack == VoicePack.BRAZIL) Supertonic.sentences(text) else Supertonic.phrases(text)
-                for ((i, phrase) in phrases.withIndex()) {
-                    var made = false
-                    val done = runCatching {
-                        VoiceEngine.speak(context, phrase, voice, speed, { alive }) {
-                            made = true
-                            ready.put(it)
-                        }
-                    }.onFailure {
-                        Log.w(TAG, "Voz do app falhou", it)
-                        // Se parte da frase já saiu, repetir seria pior que seguir para a próxima.
-                        failedFrom = phrases.drop(if (made) i + 1 else i).joinToString(" ").ifEmpty { null }
-                    }
-                    if (done.isFailure || !alive) break
+            val making = thread(name = "voz-preparo") {
+                var first = true
+                while (failedFrom == null) {
+                    val text = next() ?: break
+                    // As brasileiras entregam o som enquanto fazem a frase, então ela não precisa ser cortada.
+                    make(if (voice.pack == VoicePack.BRAZIL) Supertonic.sentences(text) else Supertonic.phrases(text, first))
+                    first = false
                 }
+                if (failedFrom != null) while (true) failedFrom += "\n" + (next() ?: break)
                 ready.put(END)
             }
             thread(name = "voz") {
                 runCatching(::play).onFailure {
                     Log.w(TAG, "Som não tocou", it)
-                    if (failedFrom == null) failedFrom = text
+                    making.join()
+                    if (failedFrom == null) failedFrom = said.toString()
                 }
                 main.post { finish() }
+            }
+        }
+
+        private fun make(phrases: List<String>) {
+            for ((i, phrase) in phrases.withIndex()) {
+                var made = false
+                val done = runCatching {
+                    VoiceEngine.speak(context, phrase, voice, speed, { alive }) {
+                        made = true
+                        ready.put(it)
+                    }
+                }.onFailure {
+                    Log.w(TAG, "Voz do app falhou", it)
+                    // Se parte da frase já saiu, repetir seria pior que seguir para a próxima.
+                    failedFrom = phrases.drop(if (made) i + 1 else i).joinToString(" ")
+                }
+                if (done.isFailure || !alive) break
             }
         }
 
         private fun finish() {
             if (!alive || current !== this) return
             current = null
-            failedFrom?.let { usePhone(it, id) } ?: onDone(id)
+            failedFrom?.trim()?.ifEmpty { null }?.let { usePhone(it, id) } ?: onDone(id)
         }
 
         private fun play() {
@@ -190,6 +246,7 @@ class Speaker(
     companion object {
         private const val TAG = "Assistente"
         private val END = FloatArray(0)
+        private val NO_MORE = String(CharArray(0))
 
         val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)

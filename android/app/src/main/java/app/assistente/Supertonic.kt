@@ -137,8 +137,8 @@ class Supertonic(folder: File) : AutoCloseable {
         }
 
         /** Divide em frases. A primeira é curta, para a voz começar logo. */
-        fun phrases(text: String): List<String> =
-            sentences(text).flatMapIndexed { i, sentence -> cut(sentence, if (i == 0) FIRST else LONG) }
+        fun phrases(text: String, first: Boolean = true): List<String> =
+            sentences(text).flatMapIndexed { i, sentence -> cut(sentence, if (first && i == 0) FIRST else LONG) }
 
         fun sentences(text: String): List<String> =
             text.split(Regex("(?<=[.!?…])\\s+(?=[^a-zà-ú])|\\n+")).map(String::trim).filter { it.any(Char::isLetterOrDigit) }

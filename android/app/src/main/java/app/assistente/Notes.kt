@@ -581,6 +581,9 @@ object NoteParser {
         "(?:(?:e )?(?:pronto|terminei|acabou|acabei|fim|e so|so|encerr\\w+|finaliz\\w+|pode (?:parar|encerrar|fechar)|para de anotar|por enquanto e so|mais nada|e isso))(?: (?:isso|obrigad[oa]|valeu|por hoje|mesmo|jarvis|por enquanto))*",
     )
 
+    /** Fim de ditado que não precisa esperar o silêncio. */
+    fun surelyEnds(spoken: String) = AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim() in setOf("pronto", "terminei", "acabei", "so isso", "e so isso")
+
     fun endsDictation(spoken: String) = CommandParser.endsConversation(spoken) ||
         done.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
 

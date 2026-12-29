@@ -32,13 +32,15 @@ class AnswerView(private val ui: Ui, private val open: (Uri) -> Unit) : ScrollVi
 
     fun show(answer: Research.Answer?) {
         if (answer === shown) return
+        // Uma pesquisa cresce enquanto chega: não volta ao começo se a pessoa já rolou.
+        val grew = answer != null && shown?.let { it.text.isNotEmpty() && answer.text.startsWith(it.text) } == true
         shown = answer
         web?.destroy()
         web = null
         removeAllViews()
         visibility = if (answer == null) View.GONE else View.VISIBLE
         if (answer == null) return
-        scrollTo(0, 0)
+        if (!grew) scrollTo(0, 0)
         addView(
             ui.column(12).apply {
                 setPadding(ui.dp(20), ui.dp(if (ui.skin == Skin.CLINIC) 4 else 18), ui.dp(20), ui.dp(18))

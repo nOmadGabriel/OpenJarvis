@@ -108,6 +108,21 @@ object CommandParser {
             "(?: (?:nao|quero|precisa|obrigad[oa]|valeu|pra la|para la|jarvis|por favor|agora|isso|ja|e))*",
     )
 
+    /** Pedidos curtos que quase nunca continuam: dá para atender sem esperar o silêncio. */
+    private val whole = Regex(
+        "(?:que horas sao(?: agora)?|que dia (?:e )?hoje|qual (?:e )?(?:o )?seu nome" +
+            "|(?:pausa|pausar|pause)$MUSIC|(?:para|parar|pare) (?:a )?musica|(?:proxima|pula|pular|pule|avanca|passa) (?:(?:a|essa|esta) )?(?:musica|faixa)" +
+            "|(?:volta|voltar) (?:a )?musica|(?:musica|faixa) anterior|(?:continua|continuar|despausa)(?: a)? musica" +
+            "|que musica (?:e|esta tocando|ta tocando)(?: essa| esta)|que musica (?:esta|ta) tocando|quem (?:esta|ta) cantando" +
+            "|(?:o )?que (?:eu )?tenho (?:hoje|amanha)|(?:quais (?:sao )?)?(?:os )?meus compromissos de (?:hoje|amanha)" +
+            "|qual (?:e )?(?:o )?(?:meu )?proximo compromisso)",
+    )
+
+    fun complete(spoken: String): Boolean {
+        val said = AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim()
+        return whole.matches(said.replace(prefix, "").replace(suffix, ""))
+    }
+
     /** Encerra a conversa sobre uma pesquisa, sem confundir com "não entendi, explique melhor". */
     fun endsConversation(spoken: String) =
         enough.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())

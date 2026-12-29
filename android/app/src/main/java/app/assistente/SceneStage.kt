@@ -9,7 +9,7 @@ class SceneStage {
     var since = 0f
         private set
 
-    /** Respostas longas levam três ingredientes; as curtas, um só, para não atrasar a voz. */
+    /** Respostas longas levam três ingredientes; as curtas, um só. A voz não espera por eles. */
     var full = false
         private set
     private var sceneId = -1

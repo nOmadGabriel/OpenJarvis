@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
@@ -34,25 +35,39 @@ class Transcriber(private val context: Context) {
     var report = ""
         private set
 
+    /** Quanto o reconhecedor esperou depois da última palavra, em milissegundos. */
+    var waited = 0L
+        private set
+
     /** Outras formas de entender a última frase, da mais provável à menos. */
     var others = emptyList<String>()
         private set
 
-    /** [done] recebe a frase, ou nulo se nada foi entendido, e um código de erro (0 = nenhum). */
-    fun listen(done: (String?, Int) -> Unit) {
+    /**
+     * [done] recebe a frase, ou nulo se nada foi entendido, e um código de erro (0 = nenhum).
+     * Quando [complete] aceita o que já foi ouvido, não espera o silêncio que marca o fim da fala.
+     */
+    fun listen(complete: (String) -> Boolean = { false }, done: (String?, Int) -> Unit) {
         report = ""
-        attempt(ways.size + 1, done)
+        attempt(ways.size + 1, complete, done)
     }
 
-    private fun attempt(left: Int, done: (String?, Int) -> Unit) {
+    private fun attempt(left: Int, complete: (String) -> Boolean, done: (String?, Int) -> Unit) {
         stop()
         others = emptyList()
         var finished = false
         var spoke = false
-        fun finish(text: String?, error: Int) {
+        var partial: String? = null
+        var changedAt = 0L
+        fun finish(heard: String?, code: Int) {
             if (finished) return
             finished = true
             stop()
+            // Alguns reconhecedores mostram a frase e, no fim, devolvem vazio.
+            val quietly = code == 0 || code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            val text = heard ?: if (quietly) partial else null
+            val error = if (text != null) 0 else code
+            waited = if (partial == null) 0 else SystemClock.elapsedRealtime() - changedAt
             val result = if (error != 0) "código $error" else if (text == null) "vazio" else "ok"
             report += (if (report.isEmpty()) "" else "; ") + "${way.label}: $result" + if (spoke) ", ouviu voz" else ", não ouviu voz"
             val quiet = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == 0
@@ -62,7 +77,7 @@ class Transcriber(private val context: Context) {
                 if (left > 1 && !spoke) {
                     // Ocupado costuma passar logo; nos outros erros, tenta o próximo reconhecedor.
                     if (error != SpeechRecognizer.ERROR_RECOGNIZER_BUSY || left <= ways.size) advance()
-                    main.postDelayed({ attempt(left - 1, done) }, PAUSE_MS)
+                    main.postDelayed({ attempt(left - 1, complete, done) }, PAUSE_MS)
                     return
                 }
                 advance()
@@ -95,12 +110,21 @@ class Transcriber(private val context: Context) {
             override fun onEndOfSpeech() {
                 spoke = true
             }
-            override fun onPartialResults(partialResults: Bundle?) = Unit
+            override fun onPartialResults(partialResults: Bundle?) {
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
+                if (text == null || text == partial || finished) return
+                partial = text
+                spoke = true
+                changedAt = SystemClock.elapsedRealtime()
+                main.removeCallbacksAndMessages(EARLY)
+                if (complete(text)) main.postDelayed({ if (partial == text) finish(text, 0) }, EARLY, STEADY_MS)
+            }
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
         })
         main.postDelayed({ finish(null, SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }, TIMEOUT_MS)
         engine.startListening(
-            request().putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, way != Way.SYSTEM),
+            request().putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, way != Way.SYSTEM)
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true),
         )
     }
 
@@ -133,6 +157,10 @@ class Transcriber(private val context: Context) {
     companion object {
         private const val TIMEOUT_MS = 15_000L
         private const val PAUSE_MS = 300L
+
+        /** Um comando curto precisa ficar este tempo sem mudar, para não cortar "que horas são em Tóquio". */
+        private const val STEADY_MS = 600L
+        private val EARLY = Any()
         private const val MAX_MISSES = 2
         private val PREFERRED = listOf("com.google.android.googlequicksearchbox", "com.google.android.tts")
 

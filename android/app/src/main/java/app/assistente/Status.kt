@@ -8,6 +8,8 @@ data class Status(
     val answer: Research.Answer? = null,
     val heardMs: Long = 0,
     val replyMs: Long = 0,
+    /** Espera do reconhecedor depois da última palavra. */
+    val silenceMs: Long = 0,
     val transcription: String? = null,
     val listening: String? = null,
     val music: String? = null,

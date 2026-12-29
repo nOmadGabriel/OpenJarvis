@@ -1074,7 +1074,7 @@ class MainActivity : Activity() {
         button.text = "Conferindo"
         thread(name = "chave") {
             val error = runCatching {
-                Research(key).check()
+                Research(key, prefs).check()
                 vault.save(key)
             }.exceptionOrNull()
             main.post {
@@ -1390,7 +1390,9 @@ class MainActivity : Activity() {
             now.transcription?.let { "Transcrição: $it" },
             now.listening?.let { "Última escuta: $it" },
             now.heardMs.takeIf { it > 0 }?.let { "Da ativação até entender (inclui sua fala): $it ms" },
+            now.silenceMs.takeIf { it > 0 }?.let { "Espera depois da sua última palavra: $it ms" },
             now.replyMs.takeIf { it > 0 }?.let { "Da ativação até começar a responder: $it ms" },
+            (now.replyMs - now.heardMs).takeIf { now.replyMs > 0 && now.heardMs in 1..now.replyMs }?.let { "De entender até começar a falar: $it ms" },
             "Músicas conhecidas: ${MusicMemory(this).size()}",
             now.music?.let { "\nMúsica\n$it" },
             now.error?.let { "Atenção: $it" },

@@ -66,7 +66,6 @@ abstract class SceneView(protected val ui: Ui, start: Pose, light: Float) : Stag
         private set
     protected var flying = false
         private set
-    private var watching = false
     protected var boardShown = 0f
         private set
     protected var deskShown = 0f
@@ -137,26 +136,17 @@ abstract class SceneView(protected val ui: Ui, start: Pose, light: Float) : Stag
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        watch(windowVisibility == VISIBLE)
         schedule()
     }
 
     override fun onDetachedFromWindow() {
-        watch(false)
         removeCallbacks(frame)
         super.onDetachedFromWindow()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        watch(visibility == VISIBLE)
         schedule()
-    }
-
-    private fun watch(on: Boolean) {
-        if (on == watching) return
-        watching = on
-        watchers += if (on) 1 else -1
     }
 
     private fun schedule() {
@@ -502,11 +492,6 @@ abstract class SceneView(protected val ui: Ui, start: Pose, light: Float) : Stag
         private val STILL = mapOf(
             Act.SLEEP to 2f, Act.LISTEN to 2f, Act.TALK to 2f, Act.BOARD to 60f, Act.BOOKS to 5f, Act.CAULDRON to 60f,
         )
-
-        private var watchers = 0
-
-        /** A voz espera a explosão só quando há alguém vendo a cena. */
-        val watched get() = watchers > 0 && ValueAnimator.areAnimatorsEnabled()
 
         // Conta a partir da criação do app para não perder precisão com o celular ligado há dias.
         private val START = SystemClock.uptimeMillis()

@@ -3,6 +3,8 @@ package app.assistente
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.FutureTask
+import kotlin.concurrent.thread
 import org.json.JSONObject
 
 /** Busca artigos da Wikipédia em português. Recebe só o tema, nunca a pergunta inteira. */
@@ -17,16 +19,13 @@ object Wikipedia {
     /** O artigo principal vem com mais texto; os outros, só com a introdução. Sem rede, volta vazio. */
     fun search(topic: String): List<Article> = runCatching {
         val term = URLEncoder.encode(topic, "UTF-8")
-        val found = parse(
-            get(
-                "$API&generator=search&gsrsearch=$term&gsrlimit=$ARTICLES&prop=extracts%7Cinfo&inprop=url" +
-                    "&exintro=1&explaintext=1&exlimit=$ARTICLES",
-            ),
-        )
+        val query = "$API&generator=search&gsrsearch=$term&prop=extracts%7Cinfo&inprop=url&explaintext=1"
+        // As duas consultas vão ao mesmo tempo: o começo de todos e o texto inteiro do primeiro.
+        val main = FutureTask { runCatching { parse(get("$query&gsrlimit=1&exlimit=1")) }.getOrNull()?.firstOrNull() }
+        thread(name = "wikipedia") { main.run() }
+        val found = parse(get("$query&gsrlimit=$ARTICLES&exintro=1&exlimit=$ARTICLES"))
         val first = found.firstOrNull() ?: return@runCatching found
-        val title = URLEncoder.encode(first.title, "UTF-8")
-        val full = runCatching { parse(get("$API&titles=$title&prop=extracts%7Cinfo&inprop=url&explaintext=1")) }
-            .getOrNull()?.firstOrNull()?.text.orEmpty()
+        val full = main.get()?.takeIf { it.title == first.title }?.text.orEmpty()
         found.mapIndexed { i, article ->
             article.copy(text = if (i == 0) full.ifEmpty { article.text }.take(LONG) else article.text.take(SHORT))
         }
@@ -43,13 +42,9 @@ object Wikipedia {
 
     private fun get(address: String): String {
         val connection = URL(address).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 8_000
-            connection.setRequestProperty("User-Agent", "AssistenteAndroid/1.0 (app de uso pessoal)")
-            return connection.inputStream.use { it.readBytes().decodeToString() }
-        } finally {
-            connection.disconnect()
-        }
+        connection.connectTimeout = 5_000
+        connection.readTimeout = 8_000
+        connection.setRequestProperty("User-Agent", "AssistenteAndroid/1.0 (app de uso pessoal)")
+        return connection.inputStream.use { it.readBytes().decodeToString() }
     }
 }

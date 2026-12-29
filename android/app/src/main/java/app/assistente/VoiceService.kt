@@ -198,7 +198,7 @@ class VoiceService : Service() {
         speaker.prepare()
         val text = Notes.describe(items)
         Status.update {
-            copy(stage = Status.Stage.REPLYING, heard = null, reply = null, answer = Research.Answer(text, fromAi = false), heardMs = 0, replyMs = 0, error = null)
+            copy(stage = Status.Stage.REPLYING, heard = null, reply = null, answer = Research.Answer(text, fromAi = false), heardMs = 0, replyMs = 0, silenceMs = 0, error = null)
         }
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
         if (locked()) LockActivity.show(this)
@@ -257,10 +257,10 @@ class VoiceService : Service() {
         audio.requestAudioFocus(focus)
         speaker.prepare()
         Status.update {
-            copy(stage = Status.Stage.LISTENING, heard = null, reply = null, answer = null, heardMs = 0, replyMs = 0, error = null)
+            copy(stage = Status.Stage.LISTENING, heard = null, reply = null, answer = null, heardMs = 0, replyMs = 0, silenceMs = 0, error = null)
         }
         if (locked()) LockActivity.show(this)
-        hear(::answer)
+        hear(CommandParser::complete, ::answer)
     }
 
     private fun interrupt() {
@@ -274,7 +274,7 @@ class VoiceService : Service() {
     }
 
     /** Toca o bipe e transcreve uma fala. */
-    private fun hear(done: (String?, Int) -> Unit) {
+    private fun hear(complete: (String) -> Boolean = { false }, done: (String?, Int) -> Unit) {
         Status.voice = 0f
         Status.update { copy(stage = Status.Stage.LISTENING) }
         tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
@@ -282,7 +282,7 @@ class VoiceService : Service() {
         val current = turn
         main.postDelayed({
             if (started && turn == current) {
-                transcriber.listen { text, error -> if (started && turn == current) done(text, error) }
+                transcriber.listen(complete) { text, error -> if (started && turn == current) done(text, error) }
             }
         }, 250)
     }
@@ -293,6 +293,7 @@ class VoiceService : Service() {
                 stage = Status.Stage.REPLYING,
                 heard = text,
                 heardMs = SystemClock.elapsedRealtime() - wakeAt,
+                silenceMs = transcriber.waited,
                 transcription = transcriber.mode,
                 listening = transcriber.report,
                 error = if (error == 0) null else "Transcrição falhou (código $error)",
@@ -378,22 +379,67 @@ class VoiceService : Service() {
         Status.update { copy(stage = Status.Stage.SEARCHING) }
         speaker.speak("Um instante.", WAIT_ID)
         val current = turn
+        val live = LiveAnswer()
         thread(name = "pesquisa") {
-            val result = runCatching { Research(key).ask(conversation, LocalDate.now()) }
+            val result = runCatching {
+                Research(key, prefs).ask(conversation, LocalDate.now()) { text -> main.post { if (started && turn == current) live.show(text) } }
+            }
             main.post {
                 if (!started || turn != current) return@post
                 Status.update { copy(stage = Status.Stage.REPLYING) }
                 result.onSuccess { answer ->
-                    Status.update { copy(answer = answer) }
-                    say(Research.spoken(answer.text)) {
+                    live.finish(answer) {
                         hear { text, _ -> continueResearch(conversation + Research.Message(false, answer.text), text) }
                     }
                 }.onFailure {
                     Log.w(TAG, "Pesquisa falhou", it)
+                    val message = (it as? Research.Failure)?.message ?: "Não consegui pesquisar."
+                    if (live.started) return@onFailure live.fail(message)
                     Status.update { copy(answer = null) }
-                    say((it as? Research.Failure)?.message ?: "Não consegui pesquisar.", Status.Scene.TALK)
+                    say(message, Status.Scene.TALK)
                 }
             }
+        }
+    }
+
+    /** Uma resposta falada e mostrada enquanto ainda está chegando. */
+    private inner class LiveAnswer {
+        private var talk: Speaker.Talk? = null
+        private var id = ""
+        private var told = ""
+        val started get() = talk != null
+
+        /** [text] é tudo o que já chegou. */
+        fun show(text: String) {
+            if (!text.startsWith(told) || text == told) return
+            // Sem as fontes, que só chegam no fim.
+            Status.update { copy(answer = Research.Answer(text, fromAi = false), reply = text) }
+            val now = talk ?: begin()
+            now.add(Research.spoken(text.substring(told.length)))
+            told = text
+        }
+
+        private fun begin(): Speaker.Talk {
+            id = (++speech).toString()
+            Status.update { copy(stage = Status.Stage.REPLYING, scene = Status.Scene.CAULDRON, sceneId = speech) }
+            return speaker.open(id).also { talk = it }
+        }
+
+        fun finish(answer: Research.Answer, then: () -> Unit) {
+            Status.update { copy(answer = answer) }
+            if (!started) return say(Research.spoken(answer.text), then = then)
+            Status.update { copy(reply = answer.text) }
+            end(if (answer.text.startsWith(told)) answer.text.substring(told.length) else "", answer.text.length, then)
+        }
+
+        fun fail(message: String) = end(message, told.length + message.length, ::finishTurn)
+
+        private fun end(rest: String, length: Int, then: () -> Unit) {
+            afterSpeech = then
+            val text = Research.spoken(rest)
+            if (text.isNotEmpty()) talk?.add(text)
+            talk?.end()
+            giveUpAfter(id, length)
         }
     }
 
@@ -556,7 +602,7 @@ class VoiceService : Service() {
     private fun dictate(
         title: String, note: Note?, prompt: String, list: Boolean, count: Int = 0, silent: Boolean = false, before: Note? = null, fresh: Boolean = false,
     ): Unit = say(prompt, Status.Scene.TALK) {
-        hear { text, error ->
+        hear(NoteParser::surelyEnds) { text, error ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             Notes.dictating = note?.id
             when {
@@ -1069,23 +1115,21 @@ class VoiceService : Service() {
         }
     }
 
-    /** Fala e mostra [text]. Com a coruja na tela, a voz começa junto com a explosão do caldeirão. */
+    /** Fala e mostra [text]. A voz não espera a animação. */
     private fun say(text: String, scene: Status.Scene = Status.Scene.CAULDRON, then: () -> Unit = ::finishTurn) {
         val id = (++speech).toString()
         Status.update { copy(reply = text, scene = scene, sceneId = speech) }
         afterSpeech = then
-        val waits = scene == Status.Scene.CAULDRON && prefs.skin.scenic && SceneView.watched
-        if (!waits) return speak(text, id)
-        val boom = if (Status.current.answer != null) SceneStage.FULL_BOOM else SceneStage.SHORT_BOOM
-        main.postDelayed({ if (started && id == speech.toString() && afterSpeech != null) speak(text, id) }, (boom * 1000).toLong())
+        speaker.speak(text, id, loud = reciting)
+        giveUpAfter(id, text.length)
     }
 
-    private fun speak(text: String, id: String) {
-        speaker.speak(text, id, loud = reciting)
+    /** Se a voz travar, a conversa segue. */
+    private fun giveUpAfter(id: String, length: Int) {
         main.postDelayed({
             if (id == speech.toString() && afterSpeech != null) speaker.stop()
             spoken(id)
-        }, SPEECH_TIMEOUT_MS + (text.length * 100L / prefs.speed).toLong())
+        }, SPEECH_TIMEOUT_MS + (length * 100L / prefs.speed).toLong())
     }
 
     private fun spoken(id: String?) {

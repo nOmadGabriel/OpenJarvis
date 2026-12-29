@@ -153,4 +153,76 @@ class ResearchTest {
         assertEquals(2, sent.getJSONObject(2).getJSONArray("parts").length())
         assertTrue("artigo Céu" in sent.getJSONObject(2).toString())
     }
+
+    private fun piece(text: String, more: String = "") =
+        "data: " + JSONObject().put("candidates", org.json.JSONArray().put(JSONObject("""{"content":{"parts":[{}]}$more}""").apply {
+            getJSONObject("content").getJSONArray("parts").getJSONObject(0).put("text", text)
+        })) + "\r\n\r\n"
+
+    /** Um Google de mentira, que devolve [pieces] aos poucos. */
+    private fun <T> google(pieces: List<String>, status: (String) -> Int = { 200 }, cut: Boolean = false, use: (Research, List<String>) -> T): T {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = java.net.ServerSocket(0, 9, java.net.InetAddress.getByName("127.0.0.1"))
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (true) runCatching { server.accept() }.getOrNull()?.use { runCatching { answer(it, pieces, status, cut, asked) } } ?: break
+        }
+        return server.use { use(Research("chave", base = "http://127.0.0.1:${it.localPort}/models"), asked) }
+    }
+
+    private fun answer(socket: java.net.Socket, pieces: List<String>, status: (String) -> Int, cut: Boolean, asked: MutableList<String>) {
+        val input = socket.getInputStream()
+        val head = StringBuilder()
+        while (!head.endsWith("\r\n\r\n")) head.append(input.read().toChar())
+        val path = head.split(' ')[1]
+        asked += path
+        repeat(Regex("(?i)content-length: (\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0) { input.read() }
+        val code = status(path)
+        val out = socket.getOutputStream()
+        fun send(text: String) { out.write(text.toByteArray()); out.flush() }
+        send("HTTP/1.1 $code X\r\nConnection: close\r\n${if (cut) "Content-Length: 100000\r\n" else ""}\r\n")
+        if (code != 200) return send("{}")
+        if ("streamGenerateContent" in path) (if (cut) pieces else pieces + piece("", ",\"finishReason\":\"STOP\"")).forEach { send(it); Thread.sleep(150) } else send(piece("NADA").substring(5))
+    }
+
+    private val question = listOf(Message(true, "Por que o céu é azul?"))
+    private val searchRefused = { path: String -> if ("2.5" in path) 404 else if ("stream" in path && refusals.incrementAndGet() == 1) 429 else 200 }
+    private val refusals = java.util.concurrent.atomic.AtomicInteger()
+
+    @Test
+    fun `entrega cada frase assim que ela chega`() {
+        val pieces = listOf("O céu é az", "ul. A luz se espa", "lha. Quer saber ma", "is?\n\nFON", "TES: nenhuma\n").map { piece(it) }
+        google(pieces, searchRefused) { research, asked ->
+            val heard = mutableListOf<Pair<Long, String>>()
+            val began = System.nanoTime()
+            val answer = research.ask(question, today) { heard += (System.nanoTime() - began) / 1_000_000 to it }
+            val whole = (System.nanoTime() - began) / 1_000_000
+            assertEquals(listOf("O céu é azul.", "O céu é azul. A luz se espalha.", "O céu é azul. A luz se espalha. Quer saber mais?"), heard.map { it.second })
+            assertTrue("a primeira frase não espera o fim", heard[0].first < whole - 300)
+            assertEquals("O céu é azul. A luz se espalha. Quer saber mais?", answer.text)
+            assertEquals(4, asked.size)
+        }
+    }
+
+    @Test
+    fun `fontes do Google vem no fim`() {
+        val pieces = listOf(piece("Oi. Tudo "), piece("bem.", ""","groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://a.com","title":"a"}}]}"""), piece("", ""","groundingMetadata":{"searchEntryPoint":{"renderedContent":"<b>"}}"""))
+        google(pieces) { research, asked ->
+            val answer = research.ask(question, today)
+            assertEquals("Oi. Tudo bem.", answer.text)
+            assertEquals(listOf(Research.Source("a", "https://a.com")), answer.sources)
+            assertEquals("<b>", answer.suggestions)
+            assertEquals(1, asked.size)
+        }
+    }
+
+    @Test
+    fun `queda no meio nao repete a resposta`() {
+        google(listOf(piece("O céu é azul. A luz")), cut = true) { research, asked ->
+            val heard = mutableListOf<String>()
+            val failure = assertThrows(Research.Failure::class.java) { research.ask(question, today) { heard += it } }
+            assertEquals(listOf("O céu é azul."), heard)
+            assertTrue("interrompida" in failure.message)
+            assertEquals(1, asked.size)
+        }
+    }
 }

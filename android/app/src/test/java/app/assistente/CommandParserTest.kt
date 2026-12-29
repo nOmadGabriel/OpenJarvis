@@ -1,6 +1,8 @@
 package app.assistente
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommandParserTest {
@@ -88,5 +90,17 @@ class CommandParserTest {
         listOf("sim", "quero", "não entendi, explique melhor", "por que não?", "pode ser").forEach {
             assertEquals(it, false, CommandParser.endsConversation(it))
         }
+    }
+
+    @Test
+    fun `so adianta o que ja esta completo`() {
+        listOf("Que horas são?", "que horas são agora", "Jarvis, que dia é hoje", "pausa", "pausa a música", "próxima música", "pula essa faixa", "volta a música",
+            "que música é essa", "o que eu tenho hoje", "quais são os meus compromissos de amanhã", "qual é o meu próximo compromisso",
+        ).forEach { assertTrue(it, CommandParser.complete(it)) }
+        listOf("que horas são em Tóquio", "que horas", "para", "pare o alarme", "próxima", "próxima reunião", "toca", "toca música", "continua", "cancela", "cancela o dentista",
+            "o que eu tenho", "aumenta o volume", "anote", "crie uma nota", "que dia", "que música", "",
+        ).forEach { assertFalse(it, CommandParser.complete(it)) }
+        listOf("Pronto.", "só isso").forEach { assertTrue(it, NoteParser.surelyEnds(it)) }
+        listOf("pronto socorro", "não", "só", "fim").forEach { assertFalse(it, NoteParser.surelyEnds(it)) }
     }
 }

@@ -1,6 +1,7 @@
 package app.assistente
 
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
@@ -12,7 +13,7 @@ import org.json.JSONObject
  * Pesquisa e explica usando o Gemini. Envia só a conversa sobre o assunto.
  * Usa a Pesquisa Google quando a chave permite; no plano grátis dos modelos novos, consulta a Wikipédia.
  */
-class Research(private val key: String) {
+class Research(private val key: String, private val prefs: Prefs? = null, private val base: String = BASE) {
     data class Source(val title: String, val url: String)
 
     /**
@@ -32,33 +33,94 @@ class Research(private val key: String) {
     /** Um modelo, com ou sem a Pesquisa Google. */
     data class Way(val model: String, val search: Boolean)
 
-    fun ask(conversation: List<Message>, today: LocalDate): Answer {
-        val last = working?.takeIf { System.currentTimeMillis() - workingSince < REMEMBER_MS }
-        return firstWorking(listOfNotNull(last) + WAYS, { available(call("$BASE?pageSize=1000", null)) }) { way ->
-            answer(way, conversation, today).also {
-                if (way != last) {
-                    working = way
-                    workingSince = System.currentTimeMillis()
-                }
+    /** [onText] recebe a resposta aos poucos: a cada vez, tudo o que já chegou, até a última frase completa. */
+    fun ask(conversation: List<Message>, today: LocalDate, onText: (String) -> Unit = {}): Answer {
+        val now = System.currentTimeMillis()
+        val last = prefs?.researchWay?.takeIf { now < prefs.researchUntil }
+        return firstWorking(listOfNotNull(last) + WAYS, { available(call("$base?pageSize=1000", null)) }) { way ->
+            answer(way, conversation, today, onText).also {
+                if (way == last) return@also
+                prefs?.researchWay = way
+                // Um modelo reserva pode ter servido só porque o preferido estava ocupado, então dura pouco.
+                prefs?.researchUntil = now + if (WAYS.indexOf(way) in 0..FIRST_FREE) WEEK_MS else HOUR_MS
             }
         }
     }
 
-    private fun answer(way: Way, conversation: List<Message>, today: LocalDate): Answer {
-        val address = "$BASE/${way.model}:generateContent"
-        if (way.search) return parse(call(address, request(conversation, today, true)))
-        val topic = topic(call(address, topicRequest(conversation)))
+    private fun answer(way: Way, conversation: List<Message>, today: LocalDate, onText: (String) -> Unit): Answer {
+        val address = "$base/${way.model}"
+        if (way.search) return parse(stream(address, request(conversation, today, true), onText))
+        val topic = topic(call("$address:generateContent", topicRequest(conversation)))
         val articles = topic?.let(Wikipedia::search).orEmpty()
-        return cite(parse(call(address, request(conversation, today, false, articles))), articles)
+        return cite(parse(stream(address, request(conversation, today, false, articles), onText)), articles)
+    }
+
+    /** Recebe a resposta em pedaços e devolve o conjunto no formato da resposta comum. */
+    private fun stream(address: String, body: String, onText: (String) -> Unit): String {
+        val whole = Pieces()
+        var given = 0
+        try {
+            call("$address:streamGenerateContent?alt=sse", body) { input ->
+                input.bufferedReader().forEachLine { line ->
+                    if (!line.startsWith("data:")) return@forEachLine
+                    whole.add(line.substring(5))
+                    val ready = whole.ready()
+                    if (ready.length > given) {
+                        given = ready.length
+                        onText(ready)
+                    }
+                }
+            }
+        } catch (e: Failure) {
+            // Parte da resposta já foi falada: outra tentativa a repetiria.
+            throw if (given > 0) Failure(CUT, e.code) else e
+        }
+        // Uma queda pode parecer um fim normal; o Google sempre diz quando acabou.
+        if (whole.broken) throw Failure(CUT)
+        return whole.body()
+    }
+
+    /** Junta os pedaços de uma resposta. */
+    class Pieces {
+        private val text = StringBuilder()
+        private var grounding: JSONObject? = null
+        private var finished = false
+        val broken get() = text.isNotEmpty() && !finished
+
+        fun add(data: String) {
+            val candidate = runCatching { JSONObject(data) }.getOrNull()?.optJSONArray("candidates")?.optJSONObject(0) ?: return
+            if (candidate.optString("finishReason").isNotEmpty()) finished = true
+            candidate.optJSONObject("content")?.optJSONArray("parts").objects()
+                .filter { !it.optBoolean("thought") }.forEach { text.append(it.optString("text")) }
+            candidate.optJSONObject("groundingMetadata")?.let { new ->
+                val all = grounding ?: JSONObject().also { grounding = it }
+                new.keys().forEach { all.put(it, new.get(it)) }
+            }
+        }
+
+        /** Só frases completas, sem a linha de fontes do fim. */
+        fun ready(): String {
+            val now = text.toString().trimStart()
+            val end = Regex("\\**FONTES?\\b", RegexOption.IGNORE_CASE).findAll(now).firstOrNull { now.substring(0, it.range.first).trimEnd(' ').endsWith('\n') }
+            val told = now.substring(0, end?.range?.first ?: now.length)
+            return told.substring(0, Regex("[.!?…][\"”')*]*\\s|\\n").findAll(told).lastOrNull()?.range?.last ?: 0).trimEnd()
+        }
+
+        fun body(): String = JSONObject().put(
+            "candidates",
+            JSONArray().put(JSONObject().put("content", JSONObject().put("parts", parts(text.toString()))).putOpt("groundingMetadata", grounding)),
+        ).toString()
     }
 
     /** Confere a chave sem gastar pesquisas. */
     fun check() {
-        call("$BASE?pageSize=1", null)
-        working = null
+        call("$base?pageSize=1", null)
+        prefs?.researchWay = null
     }
 
-    private fun call(address: String, body: String?): String {
+    private fun call(address: String, body: String?): String = call(address, body) { it.readBytes().decodeToString() }
+
+    private fun <T> call(address: String, body: String?, read: (InputStream) -> T): T {
         val connection = URL(address).openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 10_000
@@ -70,13 +132,13 @@ class Research(private val key: String) {
                 connection.outputStream.use { it.write(body.toByteArray()) }
             }
             val code = connection.responseCode
-            if (code == 200) return connection.inputStream.use { it.readBytes().decodeToString() }
+            // Lida até o fim, a conexão fica aberta e serve à próxima consulta.
+            if (code == 200) return connection.inputStream.use(read)
             val error = connection.errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
             throw Failure(explain(code, error), code, final = code == 401 || "API_KEY_INVALID" in error)
         } catch (e: IOException) {
-            throw Failure("Não consegui pesquisar. Veja se o celular está com internet.")
-        } finally {
             connection.disconnect()
+            throw Failure("Não consegui pesquisar. Veja se o celular está com internet.")
         }
     }
 
@@ -92,11 +154,12 @@ class Research(private val key: String) {
             Way("gemini-3.8-flash", false),
         )
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-        private const val REMEMBER_MS = 6 * 60 * 60 * 1000L
+        private const val HOUR_MS = 60 * 60 * 1000L
+        private const val WEEK_MS = 7 * 24 * HOUR_MS
 
-        /** O que respondeu por último, para não repetir tentativas a cada pergunta. */
-        @Volatile private var working: Way? = null
-        @Volatile private var workingSince = 0L
+        /** Lugar, em [WAYS], do preferido no plano grátis. */
+        private const val FIRST_FREE = 2
+        private const val CUT = "A resposta foi interrompida no meio. Pergunte de novo."
 
         /** Pede a lista de modelos ao Google só quando nenhum dos conhecidos existe mais. */
         fun <T> firstWorking(known: List<Way>, others: () -> List<String>, use: (Way) -> T): T {

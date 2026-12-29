@@ -93,6 +93,15 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("readNotesLocked", false)
         set(value) = prefs.edit().putBoolean("readNotesLocked", value).apply()
 
+    /** O modelo que respondeu à última pesquisa, usado até [researchUntil] para não repetir tentativas que falham. */
+    var researchWay: Research.Way?
+        get() = prefs.getString("researchWay", null)?.split('|')?.takeIf { it.size == 2 }?.let { Research.Way(it[0], it[1] == "true") }
+        set(value) = prefs.edit().putString("researchWay", value?.let { "${it.model}|${it.search}" }).apply()
+
+    var researchUntil: Long
+        get() = prefs.getLong("researchUntil", 0)
+        set(value) = prefs.edit().putLong("researchUntil", value).apply()
+
     /** Agenda onde marcar; -1 usa a principal. */
     var calendarId: Long
         get() = prefs.getLong("calendarId", -1)
