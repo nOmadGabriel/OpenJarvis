@@ -42,6 +42,21 @@ object NoteEdit {
         return best.asReversed().distinctBy { it.partText.lowercase() to it.exactText.lowercase() }.asReversed()
     }
 
+    /** Os itens da lista que, juntos, são tudo o que foi dito: a transcrição junta "leite, ovos" em "leite ovos". */
+    fun items(note: Note, said: String): List<String> {
+        fun words(text: String) = word.findAll(AppointmentParser.fold(text)).map { it.value }.filter { it !in small }.toList()
+        var left = words(said)
+        val found = mutableListOf<String>()
+        for (line in note.lines.sortedByDescending { words(it).size }) {
+            val item = words(line)
+            val at = if (item.isEmpty()) -1 else (0..left.size - item.size).firstOrNull { i -> item.indices.all { same(left[i + it], item[it]) } } ?: -1
+            if (at < 0) continue
+            left = left.take(at) + left.drop(at + item.size)
+            found += line
+        }
+        return if (left.isEmpty() && found.size > 1) found else emptyList()
+    }
+
     private fun spots(note: Note, index: Int, line: String, asked: List<String>): List<Spot> {
         val folded = AppointmentParser.fold(line)
         val words = word.findAll(folded).filter { it.value !in small || it.value in asked }.toList()

@@ -16,12 +16,11 @@ object Script {
     class Result(val ok: Boolean, val at: Long, val comment: String)
 
     val tests = listOf(
-        Test("sim", "Responder “sim” na pesquisa", "Pergunte sobre um assunto. Quando ele oferecer mais, diga: sim. Ele deve continuar o assunto."),
-        Test("solto", "Adicionar sem dizer a lista", "Diga: adicione feijão e arroz. Ele deve anotar na última lista usada e dizer qual foi."),
-        Test("antes", "Dizer a lista primeiro", "Diga: na lista, e o nome dela, adicione café. Deve entrar um item novo."),
-        Test("itens", "Adicionar vários itens", "Diga: adicione itens na lista, e o nome dela. Ele deve pedir os itens, em vez de escrever “itens”."),
-        Test("leitura", "Leitura marcada no silencioso", "Na aba Notas, ligue “Ler também no Não perturbe”. Marque uma leitura, ponha no silencioso, bloqueie a tela e espere."),
-        Test("musica", "Música com a tela bloqueada", "Bloqueie a tela, peça uma música que nunca pediu e desbloqueie. Ela deve começar mais rápido que antes."),
+        Test("rapida", "Pesquisa mais rápida", "Diga: me explique sobre, e um assunto. A resposta deve começar antes do que nas versões anteriores."),
+        Test("sim", "Aprofundar mais rápido", "Quando ele oferecer mais, diga: sim. Ele deve continuar o mesmo assunto, sem demorar tanto."),
+        Test("varios", "Remover vários itens", "Diga: remova, dois itens que existem, e: da lista, com o nome dela. Os dois devem sair depois de você confirmar."),
+        Test("ditado", "Corrigir durante o ditado", "Peça para adicionar itens. Enquanto dita, diga: remova, e um item que acabou de falar. Ele deve sair na hora."),
+        Test("lista", "Adicionar “na lista”", "Diga: adicione café na lista, sem o nome. Deve ir para a última lista usada."),
     )
 
     private fun store(context: Context) = context.getSharedPreferences("roteiro", Context.MODE_PRIVATE)

@@ -199,6 +199,9 @@ sealed interface NoteOrder {
     /** Sem [note] nem [time], vale para todos os horários marcados. */
     data class StopReading(val note: String? = null, val time: LocalTime? = null) : NoteOrder
     data object WhenRead : NoteOrder
+
+    /** Falou de uma nota sem dizer o que fazer. */
+    data object Unclear : NoteOrder
     data class Open(val note: String? = null) : NoteOrder
 
     /**
@@ -246,7 +249,7 @@ object NoteParser {
         "|elimin(?:a|e|ar|asse)|limp(?:a|e|ar|asse)|esvazi(?:a|e|ar|asse)|descart(?:a|e|ar|asse)|cort(?:a|e|ar|asse)|jog(?:a|ue|ar) fora)"
     private const val WANT = "(?:(?:eu )?(?:quero|queria|preciso|gostaria|tem como|da pra|da para)(?: de)?(?: que)?(?: (?:voce|tu))? )?"
     /** Quem se corrige às vezes repete o verbo: "remova, apague o leite". */
-    private const val AGAIN = "(?: (?:apag(?:a|ue|ar)|remov(?:a|e|er)|delet(?:a|e|ar)|exclu(?:i|a|ir)))?"
+    private const val AGAIN = "(?: (?:apag(?:a|ue|ar)|remov(?:a|e|er)|delet(?:a|e|ar)|exclu(?:i|a|ir)))*"
     private val erase = rule("$PLEASE$WANT$DROP$AGAIN(?= |$)")
     private val clearing = rule("$PLEASE$WANT(?:limp|esvazi)")
     private val unwanted = rule("$PLEASE(?:nao (?:quero|preciso|vou querer) mais) (?:d[ae] )?(?=$MY(?:nota|anotacao|lista)(?: |$))")
@@ -606,7 +609,22 @@ object NoteParser {
     }
 
     /** Separa "leite, ovos e pão" quando é para uma lista. */
-    fun items(text: String): List<String> = text.split(split).mapNotNull(::tidy)
+    fun items(text: String): List<String> = text.split(split).mapNotNull { one -> tidy(one)?.let { tidy(it.replace(spokenAdd, "")) } }
+
+    /** "E leite", "adicione leite": no ditado de uma lista, só "leite" é o item. */
+    private val spokenAdd = Regex("^(?:(?:e|também|adicion[ae]r?|acrescent[ae]r?|inclu[ia]|coloque) +)+(?=\\S)", RegexOption.IGNORE_CASE)
+
+    private val drops = Regex("^(?:remova|remove|apague|exclua|delete)\\b")
+
+    /** No ditado de uma lista, "remova o leite" tira o item. Verbos como "cortar" podem ser uma tarefa. */
+    fun dropsItem(spoken: String): String? = looseErase(spoken)?.text?.takeIf { drops.containsMatchIn(AppointmentParser.fold(spoken).trim()) }
+
+    /** Fala de uma nota que existe, mas não diz o que fazer: "e leite da lista mercado". */
+    fun mentions(spoken: String, titles: List<String>): Boolean {
+        val soft = Said(spoken).soft.trim().replace(Regex(" +"), " ")
+        val place = Regex("(?:^| )(?:d[ao]|n[ao]|a|o|ess[ea]|dess[ea]|ness[ea]) (?:minha )?(?:lista|nota)(?: d[aeo])? (.+)$").find(soft)?.groupValues?.get(1) ?: return false
+        return titles.any { title -> Notes.key(title).let { it.isNotEmpty() && it == Notes.key(place) } }
+    }
 
     fun capital(text: String) = text.replaceFirstChar { it.titlecase(BRAZIL) }
 

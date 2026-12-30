@@ -5,6 +5,12 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
+import java.util.concurrent.FutureTask
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -18,14 +24,15 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
 
     /**
      * [suggestions] é o HTML das sugestões do Google, que os termos do serviço mandam exibir junto.
+     * [material] são os artigos consultados, que servem de novo se a pessoa quiser aprofundar.
      * [fromAi] é falso para o que o app montou no próprio celular, como a lista da agenda.
      */
     data class Answer(
         val text: String, val sources: List<Source> = emptyList(), val suggestions: String? = null,
-        val fromAi: Boolean = true,
+        val fromAi: Boolean = true, val material: List<Wikipedia.Article> = emptyList(),
     )
 
-    data class Message(val fromUser: Boolean, val text: String)
+    data class Message(val fromUser: Boolean, val text: String, val material: List<Wikipedia.Article> = emptyList())
 
     /** [message] é a frase que o assistente fala. [final] diz que outro modelo falharia do mesmo jeito. */
     class Failure(override val message: String, val code: Int = 0, val final: Boolean = true) : Exception(message)
@@ -49,21 +56,84 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
 
     private fun answer(way: Way, conversation: List<Message>, today: LocalDate, onStep: (String) -> Unit, onText: (String) -> Unit): Answer {
         val address = "$base/${way.model}"
-        if (way.search) return parse(stream(address, request(conversation, today, true), onText))
-        val topic = topic(call("$address:generateContent", topicRequest(conversation)))
-        onStep(if (topic == null) "tema: nenhum" else "tema escolhido")
-        val articles = topic?.let(Wikipedia::search).orEmpty()
-        if (topic != null) onStep("Wikipédia: ${articles.size} artigos")
-        return cite(parse(stream(address, request(conversation, today, false, articles), onText)), articles)
+        if (way.search) return parse(stream(address, request(conversation, today, true), onText = onText))
+        val articles = known(conversation)?.also { onStep("mesmos artigos de antes") } ?: look(address, conversation, onStep)
+        val whole = race(way.model, request(conversation, today, false, articles), onStep, onText)
+        return cite(parse(whole), articles).copy(material = articles)
+    }
+
+    private fun look(address: String, conversation: List<Message>, onStep: (String) -> Unit): List<Wikipedia.Article> {
+        // No Consultório a IA confere antes se o tema cita alguém.
+        val said = if (prefs?.skin == Skin.CLINIC) null else plainTopic(conversation)
+        val topic = said ?: run {
+            val asking = FutureTask { runCatching { call("$address:generateContent", topicRequest(conversation)) } }
+            thread(isDaemon = true, name = "tema") { asking.run() }
+            val body = try {
+                asking.get(TOPIC_MS, TimeUnit.MILLISECONDS).getOrThrow()
+            } catch (e: TimeoutException) {
+                onStep("tema demorou, segue sem a Wikipédia")
+                return emptyList()
+            }
+            topic(body)
+        }
+        onStep(if (topic == null) "tema: nenhum" else if (said != null) "tema pela frase" else "tema escolhido")
+        if (topic == null) return emptyList()
+        return Wikipedia.search(topic).also { onStep("Wikipédia: ${it.size} artigos") }
+    }
+
+    /**
+     * O plano grátis às vezes demora muito. Se a primeira frase não vier logo, outro modelo recebe a mesma pergunta,
+     * e vale quem começar a responder antes.
+     */
+    private fun race(model: String, body: String, onStep: (String) -> Unit, onText: (String) -> Unit): String {
+        val lead = AtomicInteger(-1)
+        // Nulo avisa que alguém começou; senão, é como terminou.
+        val events = LinkedBlockingQueue<Pair<Int, Result<String>?>>()
+        fun run(who: Int, model: String) = thread(isDaemon = true, name = "resposta") {
+            val end = runCatching {
+                stream("$base/$model", body, { lead.get() == -1 || lead.get() == who }) { text ->
+                    if (lead.compareAndSet(-1, who)) events += who to null
+                    if (lead.get() == who) onText(text)
+                }
+            }
+            // Uma resposta curta pode terminar sem nenhum aviso de texto.
+            if (end.isSuccess) lead.compareAndSet(-1, who)
+            events += who to end
+        }
+        run(0, model)
+        var running = 1
+        var event = events.poll(SLOW_MS, TimeUnit.MILLISECONDS)
+        if (event == null) {
+            onStep("demorou, chamou $BACKUP também")
+            run(1, BACKUP)
+            running++
+        }
+        var failure: Throwable? = null
+        while (true) {
+            val (who, end) = event ?: events.take()
+            event = null
+            if (end == null) {
+                if (who == 1) onStep("$BACKUP respondeu antes")
+                continue
+            }
+            running--
+            if (end.isSuccess && lead.get() == who) return end.getOrThrow()
+            val error = end.exceptionOrNull()
+            if (lead.get() == who && error != null) throw error
+            // A falha do modelo principal é a que decide o que tentar depois.
+            if (error != null && (failure == null || who == 0)) failure = error
+            if (running == 0) throw failure ?: Failure("Não consegui pesquisar.")
+        }
     }
 
     /** Recebe a resposta em pedaços e devolve o conjunto no formato da resposta comum. */
-    private fun stream(address: String, body: String, onText: (String) -> Unit): String {
+    private fun stream(address: String, body: String, wanted: () -> Boolean = { true }, onText: (String) -> Unit): String {
         val whole = Pieces()
         var given = 0
         try {
             call("$address:streamGenerateContent?alt=sse", body) { input ->
                 input.bufferedReader().forEachLine { line ->
+                    if (!wanted()) throw IOException("outra resposta chegou antes")
                     if (!line.startsWith("data:")) return@forEachLine
                     whole.add(line.substring(5))
                     val ready = whole.ready()
@@ -156,6 +226,10 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
             Way("gemini-3.8-flash", false),
         )
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+        /** Tem cota própria no plano grátis. */
+        private const val BACKUP = "gemini-3.1-flash-lite"
+        private const val SLOW_MS = 4_000L
+        private const val TOPIC_MS = 3_000L
         private const val HOUR_MS = 60 * 60 * 1000L
         private const val WEEK_MS = 7 * 24 * HOUR_MS
 
@@ -238,6 +312,30 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
             .put("contents", contents(conversation))
             .put("generationConfig", JSONObject().put("maxOutputTokens", 1024))
             .toString()
+
+        private val asks = Regex(
+            "^(?:(?:[a-z0-9]+ ){0,8}?sobre|(?:(?:me|pode|voce|sabe|quero|saber|queria|entender|explic\\w+|diz|diga|fal[ae]|conta|jarvis) )*(?:o que|quem) (?:e|sao|foi|foram|era|eram|significa)" +
+                "|(?:(?:me|pode|voce) )*(?:explic\\w+|pesquis\\w+|busc\\w+|busqu\\w+|procur\\w+)(?: (?:pra|para) mim)?) (?:(?:o|a|os|as|um|uma) )?(.+)$",
+        )
+        private val unclear = Regex("\\b(?:isso|isto|disso|disto|el[ea]s?|del[ea]s?|ess[ea]s?|hoje|ontem|amanha|agora|que|quem|qual|quais|como|por|porque|onde|quando|quanto|se|meus?|minhas?|voce|me|eu|nao|sobre)\\b")
+
+        /** O tema, quando a primeira pergunta já o diz com clareza: "me explique sobre o solstício". Poupa uma consulta à IA. */
+        fun plainTopic(conversation: List<Message>): String? {
+            val said = conversation.singleOrNull()?.text ?: return null
+            val soft = AppointmentParser.fold(said).replace(Regex("[^a-z0-9]+"), " ").trim()
+            val topic = asks.find(soft)?.groupValues?.get(1)?.removeSuffix(" por favor")?.removeSuffix(" pra mim")?.removeSuffix(" para mim") ?: return null
+            return topic.takeIf { it.split(' ').size <= 5 && it.length > 2 && !unclear.containsMatchIn(it) }
+        }
+
+        private val accepts = Regex(
+            "(?:(?:sim|quero|claro|pode|pode ser|com certeza|por favor|isso|aham|uhum|e|ok|manda|vai|continua|continue|bora|gostaria|eu quero|quero sim|me conta|conta|conte|fala mais|mais) ?)+",
+        )
+
+        /** Se a pessoa só aceitou aprofundar, os artigos da resposta anterior ainda servem. */
+        fun known(conversation: List<Message>): List<Wikipedia.Article>? {
+            val said = AppointmentParser.fold(conversation.last().text).replace(Regex("[^a-z0-9]+"), " ").trim()
+            return conversation.dropLast(1).lastOrNull()?.material?.takeIf { it.isNotEmpty() && accepts.matches(said) }
+        }
 
         /** O tema escolhido pela IA, ou nulo quando a enciclopédia não ajuda. */
         fun topic(body: String): String? {

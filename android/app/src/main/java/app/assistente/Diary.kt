@@ -82,6 +82,7 @@ object Diary {
         ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "o Android achou que ele gastava demais"
         ApplicationExitInfo.REASON_USER_REQUESTED -> "fechado pela pessoa ou por uma atualização"
         ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "uma permissão mudou"
+        ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "uma versão nova foi instalada"
         else -> "motivo $code do Android"
     }
 
@@ -200,6 +201,7 @@ object Diary {
             is NoteOrder.Erase -> "apagar" + has("título", order.note) + has("texto", order.text) + has("linha", order.line) + (if (order.clear) ", todo o texto" else "") + if (order.all) ", todas" else ""
             NoteOrder.Titles -> "títulos"
             NoteOrder.WhenRead -> "leituras marcadas"
+            NoteOrder.Unclear -> "sem dizer o que fazer"
         }
         is Command.Schedule -> "Marcar compromisso" + command.draft.run { has("título", title) + has("dia", date) + has("hora", time) + has("repetição", repeat) }
         is Command.Reschedule -> (if (command.change.move) "Remarcar" else "Desmarcar") +

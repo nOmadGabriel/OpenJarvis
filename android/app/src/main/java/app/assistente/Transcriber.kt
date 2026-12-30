@@ -63,6 +63,7 @@ class Transcriber(private val context: Context) {
         var readyIn = -1L
         var spokeIn = -1L
         var peak = -99f
+        var most = 0
         fun finish(heard: String?, code: Int) {
             if (finished) return
             finished = true
@@ -75,6 +76,8 @@ class Transcriber(private val context: Context) {
             val result = if (error != 0) "código $error" else if (text == null) "vazio" else "ok"
             report += (if (report.isEmpty()) "" else "; ") + "${way.label}: $result" + if (spoke) ", ouviu voz" else ", não ouviu voz"
             report += ", pronto em $readyIn ms, voz em $spokeIn ms, volume ${peak.toInt()}" + if (partial == null) ", nenhuma palavra no caminho" else ""
+            val kept = text?.split(' ')?.size ?: 0
+            if (most > kept) report += ", perdeu palavras: ouviu $most, ficou com $kept"
             val quiet = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == 0
             if (text != null) {
                 misses = 0
@@ -123,6 +126,7 @@ class Transcriber(private val context: Context) {
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
                 if (text == null || text == partial || finished) return
                 partial = text
+                most = maxOf(most, text.split(' ').size)
                 spoke = true
                 changedAt = SystemClock.elapsedRealtime()
                 main.removeCallbacksAndMessages(EARLY)

@@ -322,4 +322,22 @@ class NotesTest {
         listOf("sim", "quero", "pode ser", "claro", "quero sim", "é", "me conta").forEach { assertFalse(it, Ask.refuses(it)) }
         listOf("manda uma mensagem para a Ana", "qual é a minha senha do banco").forEach { assertTrue(it, Ask.refuses(it)) }
     }
+
+    @Test
+    fun `itens ditados ficam limpos`() {
+        assertEquals(listOf("Leite", "Ovos", "Pão"), NoteParser.items("e leite, adicione ovos e coloque pão"))
+        assertEquals(listOf("Escova"), NoteParser.items("escova"))
+        assertEquals("Leite", NoteParser.dropsItem("remova o leite"))
+        listOf("cortar cabelo", "limpar a casa", "tirar o lixo", "leite").forEach { assertEquals(it, null, NoteParser.dropsItem(it)) }
+        val note = Note(1, "Mercado", "Leite\nPão integral\nOvos", 0, list = true)
+        assertEquals(setOf("Leite", "Pão integral"), NoteEdit.items(note, "pão integral leite").toSet())
+        assertEquals(emptyList<String>(), NoteEdit.items(note, "leite e café"))
+    }
+
+    @Test
+    fun `sabe quando falam de uma nota que existe`() {
+        val titles = listOf("Mercado", "Lista de compras")
+        listOf("e leite da lista mercado", "café na lista de compras", "leite da lista de mercado").forEach { assertTrue(it, NoteParser.mentions(it, titles)) }
+        listOf("quem está na lista de presidentes", "me explica o mercado financeiro", "o que é uma lista").forEach { assertFalse(it, NoteParser.mentions(it, titles)) }
+    }
 }

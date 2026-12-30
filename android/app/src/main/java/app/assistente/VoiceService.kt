@@ -303,7 +303,8 @@ class VoiceService : Service() {
         val titles = runCatching { notes.all().map { it.title } }.getOrDefault(emptyList())
         val found = CommandParser.parse(text, titles = titles)
         if (found !is Command.Unknown) return found
-        return (NoteParser.looseErase(text) ?: NoteParser.looseAdd(text))?.let { Command.Note(it) } ?: Ask.guess(text)
+        val order = NoteParser.looseErase(text) ?: NoteParser.looseAdd(text) ?: NoteOrder.Unclear.takeIf { NoteParser.mentions(text, titles) }
+        return order?.let { Command.Note(it) } ?: Ask.guess(text)
     }
 
     private fun answer(text: String?, error: Int) {
@@ -381,6 +382,7 @@ class VoiceService : Service() {
 
     private fun allowedLocked(order: NoteOrder) = when (order) {
         is NoteOrder.Write -> prefs.writeNotesLocked
+        NoteOrder.Unclear -> true
         is NoteOrder.Read -> prefs.readNotesLocked && !order.open
         // Marcar uma leitura vale como autorizar a voz alta, então também pede o desbloqueio.
         is NoteOrder.Open, is NoteOrder.Erase, is NoteOrder.ReadAt, is NoteOrder.StopReading, NoteOrder.WhenRead, NoteOrder.Titles -> false
@@ -449,7 +451,7 @@ class VoiceService : Service() {
                     val way = prefs.researchWay?.let { it.model + if (it.search) " com busca" else "" }
                     Diary.add("Pesquisa completa em ${spent()}: ${answer.text.length} letras, ${answer.sources.size} fontes, $way")
                     live.finish(answer) {
-                        hear { text, _ -> continueResearch(conversation + Research.Message(false, answer.text), text) }
+                        hear { text, _ -> continueResearch(conversation + Research.Message(false, answer.text, answer.material), text) }
                     }
                 }.onFailure {
                     Diary.problem("Pesquisa falhou", it)
@@ -558,6 +560,9 @@ class VoiceService : Service() {
                     readAt(note, order.at, asked)
                 }
                 is NoteOrder.StopReading -> stopReading(order, asked)
+                NoteOrder.Unclear -> say("Não entendi o que fazer com essa nota. Diga, por exemplo: adicione, remova ou leia.", Status.Scene.TALK) {
+                    hear { text, error -> if (text == null) finishTurn() else answer(text, error) }
+                }
                 NoteOrder.WhenRead -> {
                     val all = recitals.all().sortedBy { it.next }
                     say(if (all.isEmpty()) "Nenhuma leitura marcada." else all.joinToString(" ") { "${it.title(notes).trimEnd('.')}, ${it.repeats()}." })
@@ -600,7 +605,10 @@ class VoiceService : Service() {
 
     private fun write(order: NoteOrder.Write, asked: String) {
         val title = order.note
-        val old = if (title == NoteParser.RECENT) listOfNotNull(notes.all().firstOrNull { it.list }) else title?.let { notes.titled(it) }.orEmpty()
+        val old = if (title == NoteParser.RECENT) listOfNotNull(notes.all().firstOrNull { it.list }) else title?.let { notes.titled(it) }.orEmpty().let { all ->
+            // "Na lista", sem dizer qual: a mudada por último.
+            if (title != null && !order.new && Note.isList(title) && Notes.key(title).isEmpty()) all.take(1) else all
+        }
         if (title == NoteParser.RECENT && old.isEmpty()) return say("Você ainda não tem listas. Para começar uma, diga: crie uma lista.", Status.Scene.TALK)
         val list = order.list || title != null && Note.isList(title)
         // "Crie uma lista de compras" não mexe em uma nota de texto com o mesmo título.
@@ -689,6 +697,16 @@ class VoiceService : Service() {
                         },
                         Status.Scene.TALK,
                     )
+                }.onFailure(::notesFailed)
+                list && note != null && NoteParser.dropsItem(text) != null -> runCatching {
+                    val said = NoteParser.dropsItem(text)!!
+                    val now = checkNotNull(notes.get(note.id)) { "a nota sumiu" }
+                    val spot = NoteEdit.find(now, said).singleOrNull { it.sure }
+                    when {
+                        locked() -> dictate(title, note, "Para apagar, desbloqueie o celular. O que mais?", list, count, before = before, fresh = fresh)
+                        spot == null -> dictate(title, note, "Não encontrei esse item. O que mais?", list, count, before = before, fresh = fresh)
+                        else -> dictate(title, notes.put(now.title, NoteEdit.without(spot, spot.part), now.id), "Apaguei ${spot.partText}. O que mais?", list, count, before = now, fresh = fresh)
+                    }
                 }.onFailure(::notesFailed)
                 else -> runCatching {
                     val lines = if (list) NoteParser.items(text) else listOfNotNull(NoteParser.tidy(text))
@@ -794,10 +812,12 @@ class VoiceService : Service() {
     private fun spots(where: List<Note>, said: String): List<List<NoteEdit.Spot>> {
         val whole = where.flatMap { NoteEdit.find(it, said) }
         if (whole.isNotEmpty()) return listOf(whole)
-        val each = NoteParser.items(said)
+        val each = pieces(where, said)
         if (each.size < 2) return emptyList()
         return each.map { one -> where.flatMap { NoteEdit.find(it, one) } }.takeIf { all -> all.none { it.isEmpty() } }.orEmpty()
     }
+
+    private fun pieces(where: List<Note>, said: String) = where.filter { it.list }.firstNotNullOfOrNull { note -> NoteEdit.items(note, said).ifEmpty { null } } ?: NoteParser.items(said)
 
     /** "Apague o leite", sem dizer de qual nota. */
     private fun eraseAnywhere(said: String, asked: String) {
@@ -822,9 +842,9 @@ class VoiceService : Service() {
         confirmErase("$names, da ${found[0].note.called}. Posso apagar?", asked, "Apagou parte de uma nota") {
             if (one != null) return@confirmErase rewrite(one.note, NoteEdit.without(one, one.part))
             // Procura cada parte de novo, porque a anterior já mudou o texto.
-            NoteParser.items(said).zip(found).forEach { (item, spot) ->
+            found.forEach { spot ->
                 val now = checkNotNull(notes.get(spot.note.id)) { "a nota sumiu" }
-                val at = NoteEdit.find(now, item).single()
+                val at = NoteEdit.find(now, spot.exactText).first()
                 rewrite(now, NoteEdit.without(at, at.part))
             }
         }

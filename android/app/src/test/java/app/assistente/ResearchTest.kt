@@ -164,7 +164,7 @@ class ResearchTest {
         val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
         val server = java.net.ServerSocket(0, 9, java.net.InetAddress.getByName("127.0.0.1"))
         kotlin.concurrent.thread(isDaemon = true) {
-            while (true) runCatching { server.accept() }.getOrNull()?.use { runCatching { answer(it, pieces, status, cut, asked) } } ?: break
+            while (true) { val one = runCatching { server.accept() }.getOrNull() ?: break; kotlin.concurrent.thread(isDaemon = true) { one.use { runCatching { answer(it, pieces, status, cut, asked) } } } }
         }
         return server.use { use(Research("chave", base = "http://127.0.0.1:${it.localPort}/models"), asked) }
     }
@@ -223,6 +223,42 @@ class ResearchTest {
             assertEquals(listOf("O céu é azul."), heard)
             assertTrue("interrompida" in failure.message)
             assertEquals(1, asked.size)
+        }
+    }
+
+    @Test
+    fun `tira o tema de uma pergunta clara`() {
+        fun topic(said: String) = Research.plainTopic(listOf(Message(true, said)))
+        mapOf(
+            "Me explique sobre solstício" to "solsticio", "o que é o equinócio?" to "equinocio", "Quem foi Santos Dumont" to "santos dumont", "me traga informações sobre a segunda guerra mundial" to "segunda guerra mundial",
+            "Pesquise sobre: abelhas" to "abelhas", "pesquise carros elétricos" to "carros eletricos", "queria saber mais sobre vulcões, por favor" to "vulcoes",
+        ).forEach { (said, topic) -> assertEquals(said, topic, topic(said)) }
+        listOf("Por que o céu é azul?", "me explica como funciona um motor", "o que é isso", "quem ganhou o jogo de ontem", "me fala mais sobre ele", "o que é melhor para dor de cabeça forte à noite")
+            .forEach { assertNull(it, topic(it)) }
+        assertNull(Research.plainTopic(listOf(Message(true, "a"), Message(false, "b"), Message(true, "e sobre marte"))))
+    }
+
+    @Test
+    fun `aprofundar usa os mesmos artigos`() {
+        fun known(said: String) = Research.known(listOf(Message(true, "o céu"), Message(false, "É azul. Quer mais?", listOf(sky)), Message(true, said)))
+        listOf("sim", "Quero sim!", "pode ser", "sim, por favor").forEach { assertEquals(it, listOf(sky), known(it)) }
+        listOf("e em Marte?", "não").forEach { assertNull(it, known(it)) }
+        assertNull(Research.known(listOf(Message(true, "sim"))))
+    }
+
+    @Test
+    fun `outro modelo responde quando o primeiro demora`() {
+        val slow = { path: String -> if ("2.5" in path) 404 else if ("3.5" in path && "stream" in path) { if (refusals.incrementAndGet() == 1) 429 else { Thread.sleep(7_000); 200 } } else 200 }
+        google(listOf(piece("Oi. Tudo bem. ")), slow) { research, asked ->
+            val heard = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val steps = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val began = System.nanoTime()
+            assertEquals("Oi. Tudo bem.", research.ask(question, today, { steps += it }) { heard += it }.text)
+            assertTrue((System.nanoTime() - began) / 1e9 in 3.9..6.5)
+            assertTrue(steps.toString(), steps.any { "respondeu antes" in it })
+            Thread.sleep(3_500)
+            assertEquals("a resposta atrasada não entra", 1, heard.size)
+            assertTrue(asked.any { "3.1" in it })
         }
     }
 }
