@@ -20,6 +20,7 @@ object Script {
         Test("mesma", "Corrigir na mesma frase", "Sem parar de falar, diga: na lista, o nome dela, adicione leite e ovos, remova o leite. Só ovos deve ficar."),
         Test("volta", "Desfazer", "Durante o ditado, depois de remover um item, diga: apague isso. O item deve voltar."),
         Test("cantor", "Pedir um cantor", "Diga: toque o cantor, e o nome de um que tenha nome de música também. Deve tocar uma música do cantor."),
+        Test("escuta", "Resposta mais rápida", "Faça vários pedidos curtos, como: que horas são. Ele deve entender certo e responder logo que você para de falar."),
         Test("rapida", "Pesquisa mais rápida", "Diga: me explique sobre, e um assunto. Quando ele oferecer mais, diga: sim. As duas respostas devem demorar menos."),
     )
 

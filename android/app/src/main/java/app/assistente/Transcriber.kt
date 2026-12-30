@@ -14,8 +14,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /**
- * Transcreve uma frase em português. Prefere o reconhecedor que roda no aparelho e, se ele falhar,
- * passa para o do sistema, que pode enviar o áudio à internet. Use na thread principal.
+ * Transcreve uma frase em português. Prefere o reconhecedor do sistema, que é mais rápido, pedindo para não usar a internet.
+ * Se ele falhar, passa para o que roda no aparelho e, por último, para o do sistema com internet. Use na thread principal.
+ * No Consultório, o que roda no aparelho vem antes, porque só ele garante que o áudio não sai do celular.
  */
 class Transcriber(private val context: Context, private val onReady: () -> Unit = {}) {
     private enum class Way(val label: String) {
@@ -24,8 +25,16 @@ class Transcriber(private val context: Context, private val onReady: () -> Unit 
 
     private val main = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
-    private val ways = Way.entries.filter { it != Way.DEVICE || SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
+    private var ways = order()
     private var way = ways.first()
+    private var movedAt = 0L
+
+    private fun order(): List<Way> {
+        val quick = listOf(Way.SYSTEM_OFFLINE, Way.DEVICE, Way.SYSTEM)
+        return (if (Prefs(context).skin == Skin.CLINIC) Way.entries else quick)
+            .filter { it != Way.DEVICE || SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
+    }
+
     /** Frases seguidas em que houve voz, mas o reconhecedor não entendeu nada. */
     private var misses = 0
 
@@ -54,6 +63,10 @@ class Transcriber(private val context: Context, private val onReady: () -> Unit 
     fun listen(complete: (String) -> Boolean = { false }, done: (String?, Int) -> Unit) {
         report = ""
         readyAt = 0
+        val now = order()
+        // Um silêncio pode parecer falha, então o preferido ganha outra chance depois de um tempo.
+        if (now != ways || SystemClock.elapsedRealtime() - movedAt > AGAIN_MS) way = now.first()
+        ways = now
         Status.words = ""
         attempt(ways.size + 1, complete, done)
     }
@@ -156,6 +169,7 @@ class Transcriber(private val context: Context, private val onReady: () -> Unit 
 
     /** Vai para o próximo reconhecedor e, depois do último, volta ao primeiro. */
     private fun advance() {
+        movedAt = SystemClock.elapsedRealtime()
         way = ways[(ways.indexOf(way) + 1) % ways.size]
     }
 
@@ -183,6 +197,7 @@ class Transcriber(private val context: Context, private val onReady: () -> Unit 
 
     companion object {
         private const val TIMEOUT_MS = 15_000L
+        private const val AGAIN_MS = 10 * 60_000L
         private const val PAUSE_MS = 300L
 
         /** Um comando curto precisa ficar este tempo sem mudar, para não cortar "que horas são em Tóquio". */

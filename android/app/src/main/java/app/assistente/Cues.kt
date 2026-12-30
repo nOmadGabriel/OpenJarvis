@@ -13,8 +13,8 @@ import kotlin.math.sin
 
 /** Os avisos de que ele começou e parou de ouvir. */
 class Cues(private val context: Context, private val prefs: Prefs) {
-    private val open by lazy { track(chime(listOf(660.0, 988.0), 75, 0.8)) }
-    private val close by lazy { track(chime(listOf(494.0), 110, 0.45)) }
+    private val open by lazy { track(chime(listOf(660.0, 988.0), 75, 0.64)) }
+    private val close by lazy { track(chime(listOf(494.0), 110, 0.36)) }
 
     /** Toca as duas notas e diz quanto esperar para elas não entrarem no microfone. */
     fun opening(): Long {
