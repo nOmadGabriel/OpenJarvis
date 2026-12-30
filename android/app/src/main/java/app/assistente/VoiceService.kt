@@ -302,7 +302,7 @@ class VoiceService : Service() {
         if (text == null) return say(Transcriber.explain(error), Status.Scene.TALK)
         val titles = runCatching { notes.all().map { it.title } }.getOrDefault(emptyList())
         val command = CommandParser.parse(text, titles = titles).let { found ->
-            if (found is Command.Unknown) NoteParser.looseErase(text)?.let { Command.Note(it) } ?: found else found
+            if (found is Command.Unknown) NoteParser.looseErase(text)?.let { Command.Note(it) } ?: Ask.guess(text) else found
         }
         if (locked() && !allowedLocked(command)) {
             remember(text, "Pediu para desbloquear")
@@ -331,12 +331,20 @@ class VoiceService : Service() {
                 say(list)
             }
             Command.NextAppointment -> say(withAgenda(::nextAppointment))
-            is Command.Search -> research(listOf(Research.Message(true, command.question)))
+            // No Consultório, uma frase solta pode falar de um paciente: só pesquisa sem perguntar o que foi pedido às claras.
+            is Command.Search -> if (prefs.skin == Skin.CLINIC && CommandParser.parse(text) is Command.Unknown) {
+                offerResearch(command.question)
+            } else {
+                research(listOf(Research.Message(true, command.question)))
+            }
+            Command.Topic -> askTopic()
+            is Command.Doubt -> offerResearch(command.text)
+            Command.Greeting -> say("Olá! Como posso ajudar?", Status.Scene.TALK)
             is Command.Schedule, is Command.Reschedule, is Command.Note -> Unit
             is Command.Clock -> askClock(command.order)
             is Command.Volume -> volume(command.order)
             is Command.OpenApp -> openApp(command.name)
-            is Command.Unknown -> say("Ainda não sei fazer isso. Se for uma pesquisa, comece com: pesquise.", Status.Scene.TALK)
+            is Command.Unknown -> say(CANNOT, Status.Scene.TALK)
         }
     }
 
@@ -369,6 +377,30 @@ class VoiceService : Service() {
         else -> runCatching(read).getOrElse {
             Log.e(TAG, "Falha ao ler a agenda", it)
             "Não consegui abrir a agenda."
+        }
+    }
+
+    private fun askTopic() = say("Sobre o quê?", Status.Scene.TALK) {
+        hear { text, _ ->
+            Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+            when {
+                locked() && !prefs.answerLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                text == null || CommandParser.endsConversation(text) -> say("Tudo bem.", Status.Scene.TALK)
+                else -> research(listOf(Research.Message(true, "Pesquise sobre: $text")))
+            }
+        }
+    }
+
+    private fun offerResearch(said: String) = say("Entendi: ${said.trimEnd('.', '?')}. Quer que eu pesquise isso?", Status.Scene.TALK) {
+        hear { text, _ ->
+            Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+            when {
+                locked() && !prefs.answerLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                text != null && AppointmentParser.confirmation(text) == true -> research(listOf(Research.Message(true, said)))
+                text == null || AppointmentParser.confirmation(text) == false || CommandParser.endsConversation(text) -> say("Tudo bem.", Status.Scene.TALK)
+                // Em vez de responder, a pessoa disse de novo o que quer.
+                else -> answer(text, 0)
+            }
         }
     }
 
@@ -445,7 +477,9 @@ class VoiceService : Service() {
 
     private fun continueResearch(conversation: List<Research.Message>, text: String?) {
         if (text == null || CommandParser.endsConversation(text)) return finishTurn()
-        when (CommandParser.parse(text)) {
+        val command = CommandParser.parse(text)
+        if (command is Command.Unknown && Ask.guess(text) is Command.Unknown) return say(CANNOT, Status.Scene.TALK)
+        when (command) {
             is Command.Search, is Command.Unknown -> {
                 Status.update { copy(heard = text) }
                 // A tela pode ter sido bloqueada no meio da conversa.
@@ -1062,6 +1096,8 @@ class VoiceService : Service() {
         is Command.Schedule -> "Marcou um compromisso"
         is Command.Reschedule -> "Mudou um compromisso"
         is Command.Search -> "Pesquisou na internet"
+        Command.Topic, is Command.Doubt -> "Perguntou se era uma pesquisa"
+        Command.Greeting -> "Cumprimentou"
         is Command.Clock -> "Falou com o relógio"
         is Command.Volume -> if (command.order.level == null && command.order.change == null) "Disse o volume" else "Mudou o volume"
         is Command.OpenApp -> "Abriu um app"
@@ -1269,6 +1305,7 @@ class VoiceService : Service() {
         private const val SPEECH_TIMEOUT_MS = 20_000L
         private const val NOT_ASSISTANT =
             "Para isso, escolha este app como assistente do celular. Abra o app e vá em Ajustes, Rever permissões."
+        private const val CANNOT = "Isso eu ainda não sei fazer."
         private const val WAIT_ID = "espera"
         private const val CONFIRM_MS = 3_000L
         private const val RETRY_MS = 3_000L

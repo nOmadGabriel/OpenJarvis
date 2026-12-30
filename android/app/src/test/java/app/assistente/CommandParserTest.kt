@@ -103,4 +103,55 @@ class CommandParserTest {
         listOf("Pronto.", "só isso").forEach { assertTrue(it, NoteParser.surelyEnds(it)) }
         listOf("pronto socorro", "não", "só", "fim").forEach { assertFalse(it, NoteParser.surelyEnds(it)) }
     }
+
+    /** O caminho completo, como no serviço. */
+    private fun understood(said: String) = CommandParser.parse(said).let { if (it is Command.Unknown) Ask.guess(said) else it }
+
+    private fun kinds(expected: String, vararg said: String) =
+        said.mapNotNull { phrase -> understood(phrase)::class.simpleName.takeIf { it != expected }?.let { "$phrase: $it em vez de $expected" } }
+
+    @Test
+    fun `pesquisa dita de qualquer jeito`() = assertEquals(
+        emptyList<String>(),
+        kinds(
+            "Search", "busque pra mim a história do café", "busca pra mim quem inventou o avião", "me traga informações sobre abelhas", "me traz informações sobre a segunda guerra mundial",
+            "me explica o que é sobre buracos negros", "me explica que sobre buracos negros", "me explica como funciona um motor", "quero saber mais sobre vulcões", "queria entender a inflação",
+            "gostaria de aprender sobre astronomia", "você sabe algo sobre o Egito antigo", "me dá um resumo sobre a segunda guerra", "faz uma pesquisa sobre energia solar",
+            "faça uma busca sobre carros elétricos", "abra uma pesquisa sobre Roma", "quero ouvir sobre a história de Roma", "dá uma olhada sobre o preço do dólar", "me conta uma curiosidade sobre polvos",
+            "procura na internet receita de bolo", "tenho uma dúvida sobre vacinas", "me fala da vida de Machado de Assis", "vamos conversar sobre filosofia", "o que você acha sobre inteligência artificial",
+            "tô curioso pra entender a lua", "capital da Austrália", "Santos Dumont inventou o avião mesmo", "altura do monte Everest", "vulcões ativos no mundo", "cachorro pode comer chocolate",
+            "meu cachorro pode comer chocolate", "liga dos campeões quem ganhou", "qual a marca de carro mais vendida", "me ajuda a entender física quântica", "me traga detalhes da independência do Brasil",
+            "será que existe vida em Marte", "novidades sobre a missão para Marte", "me ensina a fazer pão", "fala um pouco sobre música barroca", "me explica o que é uma nota fiscal",
+            "quem ganhou o jogo de ontem", "me descreve a Torre Eiffel", "uma explicação sobre buracos negros", "pesquise sobre o próximo eclipse", "me traga informações sobre o feriado de amanhã",
+            "me fala sobre a segunda temporada da série", "me explica a reunião da ONU de amanhã", "o que aconteceu dia 7 de setembro", "busque informações sobre alarmes residenciais",
+            "me fala sobre a próxima Copa", "procura pra mim um hotel em Salvador", "me traz notícias de hoje", "resumo do livro Dom Casmurro", "me lembra quem descobriu o Brasil",
+        ),
+    )
+
+    @Test
+    fun `pede o assunto quando falta`() = assertEquals(
+        emptyList<String>(),
+        kinds("Topic", "pesquise", "busque pra mim", "faz uma pesquisa", "me explica uma coisa", "quero fazer uma pesquisa", "pesquisa no google pra mim", "tenho uma dúvida", "procura pra mim uma coisa"),
+    )
+
+    @Test
+    fun `comandos do celular continuam comandos`() = assertEquals(
+        emptyList<String>(),
+        kinds("Play", "toca Legião Urbana", "quero ouvir Djavan", "procura Tempo Perdido no Spotify", "busque no spotify a música Evidências") +
+            kinds("OpenApp", "abra o WhatsApp", "abre a câmera") +
+            kinds("Note", "crie uma lista de compras", "anote buscar as crianças", "anote pesquisar sobre vacinas", "leia minhas notas", "abra a nota viagem", "me fala o que tem na lista de compras",
+                "anote informações sobre o curso", "crie uma nota sobre a história de Roma") +
+            kinds("Schedule", "marque buscar o João amanhã às 10h", "marque dentista na quinta às 15h", "marque aula sobre vacinas amanhã às 10h") +
+            kinds("ReadDay", "o que eu tenho hoje", "me dá um resumo da agenda", "me fala meus compromissos de amanhã", "resumo do dia") +
+            kinds("NextAppointment", "qual é o meu próximo compromisso") + kinds("Clock", "me acorde às 7", "alarme para as 7") + kinds("Volume", "aumenta o volume") +
+            kinds("Greeting", "bom dia", "oi, tudo bem?") + kinds("Cancel", "obrigado", "não") + kinds("Doubt", "futebol", "que legal") +
+            kinds("Unknown", "manda uma mensagem para a Ana dizendo que vou atrasar", "liga para a minha mãe", "desliga a lanterna", "qual é a minha senha do banco", "procure minhas fotos",
+                "Confirme o dentista", "quando é a minha consulta", "me explica minha conta do banco", "pode mandar um zap pro João", "", "é"),
+    )
+
+    @Test
+    fun `procurar no Spotify e tocar`() {
+        check(Command.Play("Evidências", song = "Evidências"), "busque no Spotify a música Evidências")
+        check(Command.Play("Tempo Perdido"), "procura Tempo Perdido no Spotify")
+    }
 }

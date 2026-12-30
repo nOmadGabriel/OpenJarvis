@@ -14,6 +14,11 @@ sealed interface Command {
     data class Volume(val order: VolumeOrder) : Command
     data class OpenApp(val name: String) : Command
     data class Search(val question: String) : Command
+    /** Quer pesquisar, mas ainda não disse o quê. */
+    data object Topic : Command
+    /** Talvez seja uma pesquisa: vale perguntar antes. */
+    data class Doubt(val text: String) : Command
+    data object Greeting : Command
     /** [song] e [artist] só vêm quando a pessoa disse o que é: "a música X", "da banda Y". */
     data class Play(val query: String, val song: String? = null, val artist: String? = null) : Command
     data object Resume : Command
@@ -60,6 +65,7 @@ object CommandParser {
         "(?:(?:abr(?:a|e|ir)|entr(?:a|e|ar) (?:no|em)) (?:o )?spotify e )?(?:toca|tocar|toque|coloca|colocar|coloque|bota|botar|bote|poe|ponha|reproduz|reproduzir|reproduza" +
             "|quero ouvir|quero escutar) (?:(?:no|pelo) spotify )?(.+?)(?: (?:(?:no|pelo|do) spotify|(?:pra|para) mim))*",
     )
+    private val spotify = Regex("(?:(?:me|pode|voce) )*(?:pesquis|procur|busc|busqu)\\w* (?=.*\\bspotify\\b)(?:(?:no|pelo) spotify )?(.+?)(?: (?:(?:no|pelo|do) spotify|(?:pra|para) mim))*")
     private val filler = Regex(
         "^(?:(?:a|as|o|um|uma|umas|alguma) )?(?:(?:musicas?|cancao|banda|som) (?:(?:d[aeo]s?|chamada) )?)?",
     )
@@ -123,6 +129,8 @@ object CommandParser {
         return whole.matches(said.replace(prefix, "").replace(suffix, ""))
     }
 
+    fun isPersonal(body: String) = personal.containsMatchIn(body)
+
     /** Encerra a conversa sobre uma pesquisa, sem confundir com "não entendi, explique melhor". */
     fun endsConversation(spoken: String) =
         enough.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
@@ -138,6 +146,11 @@ object CommandParser {
         val body = folded.substring(start, end)
 
         exact.firstOrNull { (regex, _) -> regex.matches(body) }?.let { return it.second }
+        spotify.matchEntire(body)?.groups?.get(1)?.let { return song(text.substring(start + it.range.first, start + it.range.last + 1)) }
+        if (Ask.needsTopic(body)) return Command.Topic
+        // "Quero ouvir sobre Roma" não é música, nem "abra uma pesquisa sobre Roma" é um app.
+        val seeks = Ask.seeks(body)
+        if (seeks && !Ask.isLocal(body)) return Command.Search(spoken.trim())
         if (notes) NoteParser.parse(spoken, now, titles)?.let { return Command.Note(it) }
         VolumeParser.parse(spoken)?.let { return Command.Volume(it) }
         ClockParser.parse(spoken, now)?.let { return Command.Clock(it) }
@@ -154,7 +167,7 @@ object CommandParser {
         open.matchEntire(body)?.groups?.get(1)?.let { group ->
             return Command.OpenApp(text.substring(start + group.range.first, start + group.range.last + 1))
         }
-        if (question.matches(body) && !personal.containsMatchIn(body)) return Command.Search(spoken.trim())
+        if ((seeks || question.matches(body)) && !isPersonal(body) && !Ask.isPrivate(body)) return Command.Search(spoken.trim())
         return Command.Unknown(spoken.trim())
     }
 

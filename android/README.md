@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.17, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.18, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -25,6 +25,8 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
   é o próximo alarme e desliga ou adia o que está tocando.
 - Muda o volume da mídia, do alarme e do toque ("aumenta o volume", "volume em 50%", "mudo").
 - Abre os apps instalados pelo nome ("abra o WhatsApp"), com o celular desbloqueado.
+- Pesquisa sem palavra obrigatória ("me traga informações sobre abelhas", "queria entender a inflação"): o que tem assunto e não é um comando do
+  celular vira pergunta. Na dúvida, pergunta antes; no visual Consultório, pergunta sempre que a pesquisa não foi pedida às claras.
 - Pesquisa e explica assuntos com o Gemini, com a Pesquisa Google se a chave permitir ou com a Wikipédia: responde curto, oferece aprofundar e
   mostra as fontes. Cada pessoa usa a própria chave.
 - Tem três visuais, em Ajustes > Aparência: o anel luminoso (Futurista), o Consultório e a Coruja no galho, que cochila,

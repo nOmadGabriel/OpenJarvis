@@ -39,6 +39,8 @@ class Phonon(folder: File) : AutoCloseable {
                 for (sample in pcm.getFloatArray(0, n.toInt())) {
                     piece[filled++] = (sample * GAIN).coerceIn(-1f, 1f)
                     if (filled == PIECE) {
+                        // Interrompida, a biblioteca ainda entrega o que já tinha pronto.
+                        if (!alive()) return@FrameFn false
                         onSound(piece.copyOf())
                         filled = 0
                     }

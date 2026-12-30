@@ -1471,7 +1471,7 @@ class MainActivity : Activity() {
 
         fun openNotes(context: Context, note: Long? = null) = context.startActivity(notesIntent(context, note))
 
-        private const val NOTICE = "Só as perguntas de pesquisa vão para o Google, que pode guardá-las e usá-las para melhorar " +
+        private const val NOTICE = "O que você disser e não for um comando do celular é tratado como pergunta e vai para o Google, que pode guardar e usar para melhorar " +
             "os produtos dele. O tema também pode ir para a Wikipédia. Não pesquise dados pessoais. Agenda, notas, histórico e música não são enviados."
         private val REQUIRED = Agenda.PERMISSIONS + Manifest.permission.RECORD_AUDIO
     }

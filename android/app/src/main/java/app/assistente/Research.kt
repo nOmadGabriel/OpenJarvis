@@ -195,6 +195,9 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
         private fun instructions(today: LocalDate, search: Boolean) = """
             Você é um assistente de voz brasileiro. Hoje é ${today.dayOfMonth} de ${Say.month(today)} de ${today.year}.
             ${if (search) WITH_SEARCH else WITHOUT_SEARCH}
+            A fala da pessoa vem do reconhecimento de voz e pode ter palavras trocadas ou faltando: responda ao que ela quis dizer.
+            Se for um pedido para fazer algo no celular, diga em uma frase que ainda não sabe fazer isso. Se for só um comentário,
+            responda em uma frase curta. Nesses dois casos, não ofereça aprofundar.
             Sua resposta será lida em voz alta: escreva em português do Brasil, em frases simples e corridas,
             sem listas, títulos, símbolos de formatação, links ou números de citação.
             Na primeira resposta sobre um assunto, seja breve: duas ou três frases, até 50 palavras.
