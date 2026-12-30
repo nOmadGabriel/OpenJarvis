@@ -8,7 +8,6 @@ import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -22,7 +21,7 @@ class NameLesson(
     fun start() {
         thread(name = "aula-do-nome") {
             val error = runCatching { teach(record()) }.fold({ it }) {
-                Log.w("Assistente", "Nome não aprendido", it)
+                Diary.problem("Nome não aprendido", it)
                 "Não consegui gravar. Feche outros apps que usem o microfone e tente de novo."
             }
             if (active) main.post { if (active) onEnd(error) }

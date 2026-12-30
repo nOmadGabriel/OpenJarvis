@@ -1,6 +1,6 @@
 # Assistente para Android
 
-Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.18, feita
+Assistente de voz pessoal que roda no celular, sem depender do PC. Esta é a versão 0.19, feita
 para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 
 ## O que já faz
@@ -34,6 +34,8 @@ para responder a uma pergunta: dá para conversar com ele com a tela bloqueada?
 - Fala com a voz do celular ou com vozes que rodam no próprio aparelho, em Ajustes > Voz: três brasileiras, Clarice, Otávio
   e Vitor (62 MB), e outras 10 (129 MB). Cada pacote é baixado uma vez. Voz e velocidade são de cada visual.
 - Guarda o histórico da conversa.
+- Modo de teste, em Ajustes > Testes e medições: um diário só no aparelho com o que ele ouviu, entendeu e quanto demorou, um roteiro de testes por
+  versão (`Script`, em `Report.kt`) e um relatório para copiar. Títulos e textos de notas, agenda e alarmes viram "•"; no Consultório, todas as frases somem.
 - Mede bateria, ativações e tempo de resposta em Ajustes > Testes e medições.
 
 Ainda não tem modelo de IA no aparelho.

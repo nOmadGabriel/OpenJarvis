@@ -1,7 +1,6 @@
 package app.assistente
 
 import android.content.Context
-import android.util.Log
 import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -52,7 +51,7 @@ enum class VoicePack(
         val app = context.applicationContext
         thread(name = "vozes") {
             error = runCatching { fetch(app) }.exceptionOrNull()?.let {
-                Log.w("Assistente", "Vozes não baixadas", it)
+                Diary.problem("Vozes não baixadas", it)
                 (it as? Refused)?.message ?: "Não consegui baixar. Veja a internet e tente de novo."
             }
             progress = null

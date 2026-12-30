@@ -9,7 +9,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.util.Log
 import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -157,7 +156,7 @@ class Speaker(
             }
             thread(name = "voz") {
                 runCatching(::play).onFailure {
-                    Log.w(TAG, "Som não tocou", it)
+                    Diary.problem("Som não tocou", it)
                     making.join()
                     if (failedFrom == null) failedFrom = said.toString()
                 }
@@ -174,7 +173,7 @@ class Speaker(
                         ready.put(it)
                     }
                 }.onFailure {
-                    Log.w(TAG, "Voz do app falhou", it)
+                    Diary.problem("Voz do app falhou", it)
                     // Se parte da frase já saiu, repetir seria pior que seguir para a próxima.
                     failedFrom = phrases.drop(if (made) i + 1 else i).joinToString(" ")
                 }
@@ -244,7 +243,6 @@ class Speaker(
     }
 
     companion object {
-        private const val TAG = "Assistente"
         private val END = FloatArray(0)
         private val NO_MORE = String(CharArray(0))
 

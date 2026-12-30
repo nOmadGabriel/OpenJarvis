@@ -11,6 +11,16 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("enabled", false)
         set(value) = prefs.edit().putBoolean("enabled", value).apply()
 
+    /** Guarda o diário do Modo de teste. */
+    var testMode: Boolean
+        get() = prefs.getBoolean("testMode", false)
+        set(value) = prefs.edit().putBoolean("testMode", value).apply()
+
+    /** Até quando os encerramentos do app já estão no diário. */
+    var exitsSeen: Long
+        get() = prefs.getLong("exitsSeen", 0)
+        set(value) = prefs.edit().putLong("exitsSeen", value).apply()
+
     var name: String
         get() = prefs.getString("name", null) ?: "Jarvis"
         set(value) = prefs.edit().putString("name", value.trim().ifEmpty { "Jarvis" }).apply()

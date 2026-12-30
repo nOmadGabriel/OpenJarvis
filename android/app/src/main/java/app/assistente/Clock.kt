@@ -10,7 +10,6 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.provider.AlarmClock
 import android.service.voice.VoiceInteractionService
-import android.util.Log
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -320,7 +319,7 @@ class ClockControl(private val context: Context) {
         val found = context.packageManager.queryIntentActivities(intent, 0)
         val chosen = found.firstOrNull { it.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0 } ?: found.firstOrNull()
         chosen?.activityInfo?.let { intent.component = ComponentName(it.packageName, it.name) }
-        return runCatching { context.startActivity(intent) }.onFailure { Log.w("Assistente", "Relógio não atendeu", it) }.isSuccess
+        return runCatching { context.startActivity(intent) }.onFailure { Diary.problem("Relógio não atendeu", it) }.isSuccess
     }
 
     companion object {

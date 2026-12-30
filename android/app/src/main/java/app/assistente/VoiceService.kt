@@ -25,7 +25,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.util.Log
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -86,6 +85,7 @@ class VoiceService : Service() {
         speaker = Speaker(
             this, prefs,
             onStart = { id ->
+                Diary.sounded(id)
                 val delay = SystemClock.elapsedRealtime() - wakeAt
                 Status.update { if (replyMs == 0L && id != WAIT_ID) copy(replyMs = delay) else this }
             },
@@ -109,7 +109,7 @@ class VoiceService : Service() {
             return START_NOT_STICKY
         }
         when {
-            intent?.action == ACTION_TALK -> talk()
+            intent?.action == ACTION_TALK -> talk("Chamado pelo botão")
             intent?.action == ACTION_RELOAD -> if (!talking) {
                 notification().let { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, it) }
                 detection?.stop()
@@ -125,7 +125,7 @@ class VoiceService : Service() {
         try {
             startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "Microfone não liberado em segundo plano", e)
+            Diary.problem("Microfone não liberado em segundo plano", e)
             Status.update { copy(error = "O Android não liberou o microfone. Abra o app e toque em Ligar.") }
             leaveForeground()
             return false
@@ -153,7 +153,7 @@ class VoiceService : Service() {
             try {
                 startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             } catch (e: RuntimeException) {
-                Log.w(TAG, "Leitura não liberada em segundo plano", e)
+                Diary.problem("Leitura não liberada em segundo plano", e)
                 lists(intent).forEach { RecitalReceiver.notice(this, it, "O Android não deixou ler na hora.") }
                 leave()
                 return START_NOT_STICKY
@@ -203,6 +203,7 @@ class VoiceService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
         if (locked()) LockActivity.show(this)
         remember("Leitura marcada", "Leu o bloco de notas")
+        Diary.begin("Leitura marcada, tela ${if (locked()) "bloqueada" else "livre"}", clinic = prefs.skin == Skin.CLINIC, personal = true)
         runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 60) }.getOrNull()?.let { bell ->
             bell.startTone(ToneGenerator.TONE_PROP_ACK, 300)
             main.postDelayed(bell::release, 1_000)
@@ -219,7 +220,7 @@ class VoiceService : Service() {
         runCatching {
             startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE)
             stopForeground(STOP_FOREGROUND_REMOVE)
-        }.onFailure { Log.w(TAG, "Saída do primeiro plano falhou", it) }
+        }.onFailure { Diary.problem("Saída do primeiro plano falhou", it) }
     }
 
     /** Não vai ler: a escuta, se ligada, segue como estava. */
@@ -242,7 +243,7 @@ class VoiceService : Service() {
         detection = Detection().also { it.start() }
     }
 
-    private fun talk() {
+    private fun talk(how: String) {
         if (talking) {
             // Um toque durante a resposta interrompe a fala ou a pesquisa.
             if (Status.current.stage != Status.Stage.LISTENING) interrupt()
@@ -254,16 +255,18 @@ class VoiceService : Service() {
         detection?.stop()
         detection = null
         prefs.wakeCount++
+        Diary.begin("$how, tela ${if (locked()) "bloqueada" else "livre"}", clinic = prefs.skin == Skin.CLINIC)
         audio.requestAudioFocus(focus)
         speaker.prepare()
         Status.update {
             copy(stage = Status.Stage.LISTENING, heard = null, reply = null, answer = null, heardMs = 0, replyMs = 0, silenceMs = 0, error = null)
         }
         if (locked()) LockActivity.show(this)
-        hear(CommandParser::complete, ::answer)
+        hear(CommandParser::complete, done = ::answer)
     }
 
     private fun interrupt() {
+        Diary.add("Interrompido por um toque")
         turn++
         speech++
         if (reciting) waiting.clear()
@@ -274,7 +277,7 @@ class VoiceService : Service() {
     }
 
     /** Toca o bipe e transcreve uma fala. */
-    private fun hear(complete: (String) -> Boolean = { false }, done: (String?, Int) -> Unit) {
+    private fun hear(complete: (String) -> Boolean = { false }, dictation: Boolean = false, done: (String?, Int) -> Unit) {
         Status.voice = 0f
         Status.update { copy(stage = Status.Stage.LISTENING) }
         tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
@@ -282,9 +285,24 @@ class VoiceService : Service() {
         val current = turn
         main.postDelayed({
             if (started && turn == current) {
-                transcriber.listen(complete) { text, error -> if (started && turn == current) done(text, error) }
+                val began = SystemClock.elapsedRealtime()
+                transcriber.listen(complete) { text, error ->
+                    if (!started || turn != current) return@listen
+                    if (Diary.on) {
+                        val private = text != null && Diary.isPersonal(understand(text), text)
+                        val time = "escuta de ${SystemClock.elapsedRealtime() - began} ms, ${transcriber.waited} ms depois da última palavra"
+                        Diary.heard(text, "$time, código $error (${transcriber.report})", private, dictation)
+                    }
+                    done(text, error)
+                }
             }
         }, 250)
+    }
+
+    private fun understand(text: String): Command {
+        val titles = runCatching { notes.all().map { it.title } }.getOrDefault(emptyList())
+        val found = CommandParser.parse(text, titles = titles)
+        return if (found is Command.Unknown) NoteParser.looseErase(text)?.let { Command.Note(it) } ?: Ask.guess(text) else found
     }
 
     private fun answer(text: String?, error: Int) {
@@ -300,10 +318,9 @@ class VoiceService : Service() {
             )
         }
         if (text == null) return say(Transcriber.explain(error), Status.Scene.TALK)
-        val titles = runCatching { notes.all().map { it.title } }.getOrDefault(emptyList())
-        val command = CommandParser.parse(text, titles = titles).let { found ->
-            if (found is Command.Unknown) NoteParser.looseErase(text)?.let { Command.Note(it) } ?: Ask.guess(text) else found
-        }
+        val command = understand(text)
+        Diary.about(Diary.isPersonal(command, text))
+        Diary.add("Entendeu: ${Diary.describe(command)}")
         if (locked() && !allowedLocked(command)) {
             remember(text, "Pediu para desbloquear")
             return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
@@ -375,7 +392,7 @@ class VoiceService : Service() {
     private fun withAgenda(read: () -> String): String = when {
         !agenda.hasAccess() -> "Preciso da permissão da agenda. Abra o app e vá em Ajustes, Rever permissões."
         else -> runCatching(read).getOrElse {
-            Log.e(TAG, "Falha ao ler a agenda", it)
+            Diary.problem("Falha ao ler a agenda", it)
             "Não consegui abrir a agenda."
         }
     }
@@ -412,19 +429,29 @@ class VoiceService : Service() {
         speaker.speak("Um instante.", WAIT_ID)
         val current = turn
         val live = LiveAnswer()
+        val asked = SystemClock.elapsedRealtime()
+        fun spent() = "${SystemClock.elapsedRealtime() - asked} ms"
         thread(name = "pesquisa") {
             val result = runCatching {
-                Research(key, prefs).ask(conversation, LocalDate.now()) { text -> main.post { if (started && turn == current) live.show(text) } }
+                Research(key, prefs).ask(conversation, LocalDate.now()) { text ->
+                    main.post {
+                        if (!started || turn != current) return@post
+                        if (!live.started) Diary.add("Primeira frase da pesquisa em ${spent()}")
+                        live.show(text)
+                    }
+                }
             }
             main.post {
                 if (!started || turn != current) return@post
                 Status.update { copy(stage = Status.Stage.REPLYING) }
                 result.onSuccess { answer ->
+                    val way = prefs.researchWay?.let { it.model + if (it.search) " com busca" else "" }
+                    Diary.add("Pesquisa completa em ${spent()}: ${answer.text.length} letras, ${answer.sources.size} fontes, $way")
                     live.finish(answer) {
                         hear { text, _ -> continueResearch(conversation + Research.Message(false, answer.text), text) }
                     }
                 }.onFailure {
-                    Log.w(TAG, "Pesquisa falhou", it)
+                    Diary.problem("Pesquisa falhou", it)
                     val message = (it as? Research.Failure)?.message ?: "Não consegui pesquisar."
                     if (live.started) return@onFailure live.fail(message)
                     Status.update { copy(answer = null) }
@@ -454,6 +481,7 @@ class VoiceService : Service() {
         private fun begin(): Speaker.Talk {
             id = (++speech).toString()
             Status.update { copy(stage = Status.Stage.REPLYING, scene = Status.Scene.CAULDRON, sceneId = speech) }
+            Diary.replied("(resposta da pesquisa)", id)
             return speaker.open(id).also { talk = it }
         }
 
@@ -537,7 +565,7 @@ class VoiceService : Service() {
     }
 
     private fun notesFailed(error: Throwable) {
-        Log.e(TAG, "Falha no bloco de notas", error)
+        Diary.problem("Falha no bloco de notas", error)
         say("Não consegui usar o bloco de notas.", Status.Scene.TALK)
     }
 
@@ -636,7 +664,7 @@ class VoiceService : Service() {
     private fun dictate(
         title: String, note: Note?, prompt: String, list: Boolean, count: Int = 0, silent: Boolean = false, before: Note? = null, fresh: Boolean = false,
     ): Unit = say(prompt, Status.Scene.TALK) {
-        hear(NoteParser::surelyEnds) { text, error ->
+        hear(NoteParser::surelyEnds, dictation = true) { text, error ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             Notes.dictating = note?.id
             when {
@@ -873,7 +901,7 @@ class VoiceService : Service() {
             }
             is AppointmentDialog.Turn.Save -> {
                 val saved = runCatching { agenda.add(step.title, step.start, step.end, step.repeat) }
-                    .onFailure { Log.e(TAG, "Falha ao marcar", it) }.getOrDefault(false)
+                    .onFailure { Diary.problem("Falha ao marcar", it) }.getOrDefault(false)
                 val moment = step.start.format(DateTimeFormatter.ofPattern("d/M 'às' H:mm"))
                 remember(asked, if (saved) "Marcou: ${step.title}, ${step.repeat?.let { it.say(step.start.toLocalDate()) + ", a partir de " }.orEmpty()}$moment" else "Não conseguiu marcar")
                 if (!saved) return say("Não consegui marcar. Confira no Google Agenda.", Status.Scene.TALK)
@@ -899,7 +927,7 @@ class VoiceService : Service() {
             return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
         }
         val (step, dialog) = runCatching { next(LocalDateTime.now()) }.getOrElse {
-            Log.e(TAG, "Falha ao ler a agenda", it)
+            Diary.problem("Falha ao ler a agenda", it)
             remember(asked, "Não conseguiu abrir a agenda")
             return say("Não consegui abrir a agenda.", Status.Scene.TALK)
         }
@@ -923,7 +951,7 @@ class VoiceService : Service() {
     }
 
     private fun changed(asked: String, did: String, board: String, done: String, title: String, start: LocalDateTime, change: () -> Boolean) {
-        val ok = runCatching(change).onFailure { Log.e(TAG, "Falha ao mudar a agenda", it) }.getOrDefault(false)
+        val ok = runCatching(change).onFailure { Diary.problem("Falha ao mudar a agenda", it) }.getOrDefault(false)
         val moment = start.format(DateTimeFormatter.ofPattern("d/M 'às' H:mm"))
         remember(asked, if (ok) "$did: $title, $moment" else "Não confirmou a mudança: $title")
         if (!ok) return say("Não consegui confirmar a mudança. Confira no Google Agenda.", Status.Scene.TALK)
@@ -1133,6 +1161,7 @@ class VoiceService : Service() {
         val others = transcriber.others.mapNotNull { CommandParser.parse(it) as? Command.Play }
         spotify.play(order, others) { result ->
             Status.update { copy(music = spotify.report) }
+            Diary.detail(spotify.report)
             if (!started) return@play
             val answer = when (result) {
                 SpotifySearch.Result.PLAYING -> return@play finishTurn()
@@ -1156,6 +1185,7 @@ class VoiceService : Service() {
         val id = (++speech).toString()
         Status.update { copy(reply = text, scene = scene, sceneId = speech) }
         afterSpeech = then
+        Diary.replied(text, id)
         speaker.speak(text, id, loud = reciting)
         giveUpAfter(id, text.length)
     }
@@ -1163,7 +1193,10 @@ class VoiceService : Service() {
     /** Se a voz travar, a conversa segue. */
     private fun giveUpAfter(id: String, length: Int) {
         main.postDelayed({
-            if (id == speech.toString() && afterSpeech != null) speaker.stop()
+            if (id == speech.toString() && afterSpeech != null) {
+                Diary.add("A voz travou e foi parada")
+                speaker.stop()
+            }
             spoken(id)
         }, SPEECH_TIMEOUT_MS + (length * 100L / prefs.speed).toLong())
     }
@@ -1179,6 +1212,7 @@ class VoiceService : Service() {
 
     private fun finishTurn() {
         Notes.dictating = null
+        Diary.end()
         audio.abandonAudioFocusRequest(focus)
         if (reciting) {
             reciting = false
@@ -1234,9 +1268,9 @@ class VoiceService : Service() {
         fun start() {
             worker = thread(name = "escuta") {
                 try {
-                    if (listen()) main.post { if (active && started) talk() }
+                    if (listen()) main.post { if (active && started) talk("Ouviu o nome") }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Falha na escuta", e)
+                    Diary.problem("Falha na escuta", e)
                     Status.update { copy(error = "Falha na escuta: ${e.message}") }
                     main.postDelayed({
                         if (active && started && detection === this) {
@@ -1292,7 +1326,6 @@ class VoiceService : Service() {
     }
 
     companion object {
-        private const val TAG = "Assistente"
         private const val CHANNEL = "escuta"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_TALK = "app.assistente.TALK"
@@ -1319,7 +1352,7 @@ class VoiceService : Service() {
 
         /** Falso se o Android não deixar ligar o serviço agora. */
         fun recite(context: Context, notes: List<Long?>) = runCatching { context.startForegroundService(reciting(context, notes)) }
-            .onFailure { Log.w(TAG, "Leitura não iniciada", it) }.isSuccess
+            .onFailure { Diary.problem("Leitura não iniciada", it) }.isSuccess
 
         /** Passa a atender pelo chamado atual, se a escuta estiver ligada. */
         fun reload(context: Context) {
@@ -1341,7 +1374,7 @@ class VoiceService : Service() {
             try {
                 context.startForegroundService(Intent(context, VoiceService::class.java).setAction(action))
             } catch (e: RuntimeException) {
-                Log.w(TAG, "Serviço não iniciado", e)
+                Diary.problem("Serviço não iniciado", e)
                 Status.update { copy(error = "O Android não deixou iniciar a escuta. Abra o app e toque em Ligar.") }
             }
         }

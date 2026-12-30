@@ -8,7 +8,6 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -154,7 +153,7 @@ class LockActivity : Activity() {
         fun show(context: Context, unlock: Boolean = false) {
             val intent = Intent(context, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(UNLOCK, unlock)
             runCatching { context.startActivity(intent) }
-                .onFailure { Log.w("Assistente", "Tela de conversa não abriu", it) }
+                .onFailure { Diary.problem("Tela de conversa não abriu", it) }
         }
 
         fun longDate(now: LocalDateTime): String =

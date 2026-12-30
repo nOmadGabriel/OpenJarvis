@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.TimePickerDialog
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.Context
@@ -19,6 +21,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.CalendarContract
@@ -60,7 +63,7 @@ import kotlin.math.roundToInt
 
 /** Telas do app: primeiro uso, Início, Hoje, Histórico, Ajustes e, dentro dele, Testes. */
 class MainActivity : Activity() {
-    private enum class Screen { SETUP, HOME, TODAY, NOTES, NOTE, HISTORY, SETTINGS, TESTS }
+    private enum class Screen { SETUP, HOME, TODAY, NOTES, NOTE, HISTORY, SETTINGS, TESTS, SCRIPT, REPORT }
 
     private class Step(
         val title: String, val text: String, val button: String, val icon: Int,
@@ -214,6 +217,8 @@ class MainActivity : Activity() {
             Screen.HISTORY -> history()
             Screen.SETTINGS -> settings()
             Screen.TESTS -> tests()
+            Screen.SCRIPT -> script()
+            Screen.REPORT -> report()
         }
         val root = ui.column().apply {
             background = backdrop ?: ColorDrawable(ui.skin.background)
@@ -242,6 +247,7 @@ class MainActivity : Activity() {
         val target = when (screen) {
             Screen.HOME, Screen.SETUP -> return
             Screen.TESTS -> Screen.SETTINGS
+            Screen.SCRIPT, Screen.REPORT -> Screen.TESTS
             Screen.NOTE -> Screen.NOTES
             else -> Screen.HOME
         }
@@ -259,7 +265,7 @@ class MainActivity : Activity() {
         val widest = ui.text("Histórico", 13f, 700).run { paint.measureText(text.toString()) }
         val size = 13f * minOf(1f, room / widest)
         fun tab(target: Screen, label: String, icon: Int) {
-            val on = screen == target || (screen == Screen.TESTS && target == Screen.SETTINGS) || (screen == Screen.NOTE && target == Screen.NOTES)
+            val on = screen == target || (screen in TESTING && target == Screen.SETTINGS) || (screen == Screen.NOTE && target == Screen.NOTES)
             val ink = if (on) ui.skin.onAccent else ui.skin.text
             val item = ui.column(2).apply {
                 gravity = Gravity.CENTER
@@ -1350,13 +1356,14 @@ class MainActivity : Activity() {
         update = { measures.text = measures() }
         return page {
             addView(ui.heading("Testes e medições"))
+            addView(testCard())
             addView(ui.button("Falar agora") {
                 if (hasMicrophone()) VoiceService.talk(this@MainActivity) else askPermissions()
             })
             addView(ui.button("Spotify: tocar Legião Urbana") {
                 toast("Tentando. O passo a passo aparece em Medições.")
                 val search = SpotifySearch(applicationContext, music)
-                search.play(Command.Play("Legião Urbana")) { Status.update { copy(music = search.report) } }
+                search.play(Command.Play("Legião Urbana")) { Status.update { copy(music = search.report) }; Diary.detail("Teste do Spotify\n${search.report}") }
             })
             addView(ui.button("Baixar português sem internet") {
                 val asked = hasMicrophone() && Transcriber.downloadPortuguese(this@MainActivity)
@@ -1375,7 +1382,111 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun measures(): String {
+    private fun testCard(): View = ui.card(12).apply {
+        addView(
+            ui.toggle("Modo de teste", "Anota o que ele ouve, entende, faz e quanto demora", prefs.testMode) {
+                Diary.turn(it)
+                show(Screen.TESTS)
+            },
+        )
+        val clinic = ui.skin == Skin.CLINIC
+        val kept = if (clinic) "No Consultório, nenhuma frase é guardada." else "As frases que você diz são guardadas. De notas, agenda e alarmes, só ficam as palavras de comando."
+        addView(ui.text("Fica só neste celular. $kept", 14f, color = ui.skin.soft))
+        val done = Script.tests.count { Script.result(context, it.id) != null }
+        if (prefs.testMode) addView(ui.button("Roteiro de testes ($done de ${Script.tests.size})") { show(Screen.SCRIPT) })
+        if (prefs.testMode || Diary.all().isNotEmpty()) addView(ui.button("Ver e copiar relatório") { show(Screen.REPORT) })
+    }
+
+    private fun script(): View = page {
+        addView(ui.heading("Roteiro de testes"))
+        addView(ui.text("Versão ${Report.version(context)}. Faça na ordem que quiser.", color = ui.skin.soft))
+        Script.tests.forEach { test ->
+            val card = ui.card(12)
+            fun fill() {
+                card.removeAllViews()
+                card.addView(ui.heading(test.title, 18f))
+                card.addView(ui.text(test.how))
+                val result = Script.result(this@MainActivity, test.id)
+                fun choice(label: String, ok: Boolean): Button {
+                    val on = result?.ok == ok
+                    return ui.button((if (on) "✓ " else "") + label, if (on) ui.accent else ui.skin.raised, if (on) ui.skin.onAccent else ui.skin.text) {
+                        Script.save(this@MainActivity, test.id, ok, result?.comment.orEmpty())
+                        fill()
+                        if (!ok) comment(test, ::fill)
+                    }
+                }
+                card.addView(choice("Funcionou", true), ui.wide())
+                card.addView(choice("Não funcionou", false), ui.wide())
+                if (result == null) return
+                if (result.comment.isNotEmpty()) card.addView(ui.text("“${result.comment}”", color = ui.skin.soft))
+                card.addView(ui.button(if (result.comment.isEmpty()) "Comentar" else "Mudar comentário", height = 44) { comment(test, ::fill) })
+            }
+            fill()
+            addView(card)
+        }
+        addView(ui.primary("Ver e copiar relatório") { show(Screen.REPORT) })
+    }
+
+    private fun comment(test: Script.Test, done: () -> Unit) {
+        val old = Script.result(this, test.id) ?: return
+        val field = field("O que aconteceu?").apply { setText(old.comment) }
+        ui.dialog().setTitle("Comentário").setView(field)
+            .setPositiveButton("Salvar") { _, _ ->
+                Script.save(this, test.id, old.ok, field.text.toString())
+                done()
+            }
+            .setNegativeButton("Agora não", null)
+            .show()
+    }
+
+    /** Mostra exatamente o que vai ser copiado. */
+    private fun report(): View {
+        val entries = Report.fitting(Diary.all()).toMutableList()
+        val phone = Report.phone(this, measures(music = false))
+        val script = Report.script(this)
+        return page {
+            addView(ui.heading("Relatório"))
+            addView(ui.text("Confira e apague o que não quiser mostrar. Depois copie e cole na conversa.", color = ui.skin.soft))
+            addView(ui.primary("Copiar relatório") {
+                val clip = ClipData.newPlainText("Relatório", Report.whole(phone, script, entries))
+                clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                toast("Relatório copiado")
+            })
+            fun block(title: String, text: String) = addView(ui.card().apply {
+                addView(ui.heading(title, 18f))
+                addView(ui.text(text, 14f))
+            })
+            block("Celular", phone)
+            block("Roteiro", script)
+            addView(ui.heading("Diário", 20f))
+            if (entries.isEmpty()) addView(ui.text(if (prefs.testMode) "Nada anotado ainda." else "O Modo de teste está desligado.", color = ui.skin.soft))
+            entries.toList().forEach { entry ->
+                val card = ui.card(4)
+                card.addView(
+                    titleRow(Report.moment(entry.id), ui.button("Apagar", height = 44) {
+                        Diary.remove(entry.id)
+                        entries.remove(entry)
+                        removeView(card)
+                    }, 16f),
+                )
+                card.addView(ui.text(Report.entry(entry), 14f))
+                addView(card)
+            }
+            addView(ui.button("Apagar diário e roteiro") {
+                ui.dialog().setMessage("Apagar todo o diário e as respostas do roteiro?")
+                    .setPositiveButton("Apagar") { _, _ ->
+                        Diary.clear()
+                        Script.clear(this@MainActivity)
+                        show(Screen.REPORT)
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            })
+        }
+    }
+
+    private fun measures(music: Boolean = true): String {
         val now = Status.current
         val hours = (System.currentTimeMillis() - prefs.batteryStartAt) / 3_600_000.0
         val battery = if (prefs.batteryStart < 0) {
@@ -1394,7 +1505,7 @@ class MainActivity : Activity() {
             now.replyMs.takeIf { it > 0 }?.let { "Da ativação até começar a responder: $it ms" },
             (now.replyMs - now.heardMs).takeIf { now.replyMs > 0 && now.heardMs in 1..now.replyMs }?.let { "De entender até começar a falar: $it ms" },
             "Músicas conhecidas: ${MusicMemory(this).size()}",
-            now.music?.let { "\nMúsica\n$it" },
+            now.music?.takeIf { music }?.let { "\nMúsica\n$it" },
             now.error?.let { "Atenção: $it" },
         ).joinToString("\n")
     }
@@ -1411,9 +1522,9 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun titleRow(title: String, action: TextView?) = ui.row(12).apply {
+    private fun titleRow(title: String, action: TextView?, size: Float = 28f) = ui.row(12).apply {
         minimumHeight = ui.dp(44)
-        addView(ui.heading(title), LinearLayout.LayoutParams(0, -2, 1f))
+        addView(ui.heading(title, size), LinearLayout.LayoutParams(0, -2, 1f))
         action?.let(::addView)
     }
 
@@ -1463,6 +1574,7 @@ class MainActivity : Activity() {
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     companion object {
+        private val TESTING = setOf(Screen.TESTS, Screen.SCRIPT, Screen.REPORT)
         private const val NOTES = "notas"
         private const val NOTE = "nota"
 

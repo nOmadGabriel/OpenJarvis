@@ -10,7 +10,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.util.Log
 import java.io.File
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -109,10 +108,9 @@ class Recitals(private val file: File) {
 /** Acorda o app na hora marcada, também depois de reiniciar o celular ou mudar o relógio. */
 class RecitalReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) = runCatching { check(context) }
-        .onFailure { Log.e(TAG, "Leitura marcada falhou", it) }.let {}
+        .onFailure { Diary.problem("Leitura marcada falhou", it) }.let {}
 
     companion object {
-        private const val TAG = "Assistente"
         private const val CHANNEL = "leituras"
         private const val LATE_MINUTES = 10L
 
