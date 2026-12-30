@@ -1,6 +1,6 @@
 # Assistente para Android: APK de teste
 
-Baixe o arquivo `assistente-0.19.0.apk`. O código está na branch `claude/android-voice-prototype`.
+Baixe o arquivo `assistente-0.20.0.apk`. O código está na branch `claude/android-voice-prototype`.
 
 O APK inclui, sem alterações, os modelos de ativação do
 [openWakeWord](https://github.com/dscripka/openWakeWord), de David Scripka, sob a licença
