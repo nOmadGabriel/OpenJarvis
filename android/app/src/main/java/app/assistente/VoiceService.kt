@@ -49,7 +49,10 @@ class VoiceService : Service() {
     private lateinit var focus: AudioFocusRequest
     private lateinit var loudFocus: AudioFocusRequest
     private val audio by lazy { getSystemService(AudioManager::class.java) }
-    private val tone by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }
+    private lateinit var cues: Cues
+
+    /** Quantas vezes seguidas ele ouviu só o próprio nome. */
+    private var called = 0
 
     private var started = false
 
@@ -76,7 +79,8 @@ class VoiceService : Service() {
         notes = Notes(this)
         recitals = Recitals(this)
         clock = ClockControl(this)
-        transcriber = Transcriber(this)
+        cues = Cues(this, prefs)
+        transcriber = Transcriber(this) { cues.ready() }
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "assistente:escuta")
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -251,6 +255,7 @@ class VoiceService : Service() {
         }
         talking = true
         turn++
+        called = 0
         wakeAt = SystemClock.elapsedRealtime()
         detection?.stop()
         detection = null
@@ -276,27 +281,44 @@ class VoiceService : Service() {
         finishTurn()
     }
 
-    /** Toca o bipe e transcreve uma fala. */
-    private fun hear(complete: (String) -> Boolean = { false }, dictation: Boolean = false, done: (String?, Int) -> Unit) {
+    /** Avisa que vai ouvir e transcreve uma fala. Com [free], o nome do assistente pode ser a resposta, como em um título. */
+    private fun hear(
+        complete: (String) -> Boolean = { false }, dictation: Boolean = false, free: Boolean = dictation, done: (String?, Int) -> Unit,
+    ) {
         Status.voice = 0f
+        Status.words = ""
+        Status.ready = false
         Status.update { copy(stage = Status.Stage.LISTENING) }
-        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
-        // Espera o bipe terminar e o microfone ser liberado.
+        if (prefs.cueStrip && !Status.home && !locked()) AssistantService.showStrip()
+        val rang = SystemClock.elapsedRealtime()
+        val wait = cues.opening()
+        fun clean(text: String) = if (free) text else Called.strip(text, prefs.name)
+        // Espera o toque terminar, para ele não entrar no microfone.
         val current = turn
         main.postDelayed({
             if (started && turn == current) {
                 val began = SystemClock.elapsedRealtime()
-                transcriber.listen(complete) { text, error ->
+                transcriber.listen({ complete(clean(it)) }) { raw, error ->
                     if (!started || turn != current) return@listen
+                    cues.closing()
+                    val text = raw?.let(::clean)
+                    if (text != null && text.isEmpty()) {
+                        Diary.add("Ouviu só o nome")
+                        if (++called > MAX_CALLED) return@listen finishTurn()
+                        Status.update { copy(stage = Status.Stage.REPLYING) }
+                        return@listen say("Estou ouvindo.", Status.Scene.TALK) { hear(complete, dictation, free, done) }
+                    }
+                    called = 0
                     if (Diary.on) {
                         val private = text != null && Diary.isPersonal(understand(text), text)
-                        val time = "escuta de ${SystemClock.elapsedRealtime() - began} ms, ${transcriber.waited} ms depois da última palavra"
+                        val time = "escuta de ${SystemClock.elapsedRealtime() - began} ms, ${transcriber.waited} ms depois da última palavra" +
+                            if (transcriber.readyAt == 0L) "" else ", pronto ${transcriber.readyAt - rang} ms depois do começo do toque"
                         Diary.heard(text, "$time, código $error (${transcriber.report})", private, dictation)
                     }
                     done(text, error)
                 }
             }
-        }, 250)
+        }, wait)
     }
 
     private fun understand(text: String): Command {
@@ -401,7 +423,7 @@ class VoiceService : Service() {
     }
 
     private fun askTopic() = say("Sobre o quê?", Status.Scene.TALK) {
-        hear { text, _ ->
+        hear(free = true) { text, _ ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             when {
                 locked() && !prefs.answerLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
@@ -652,7 +674,7 @@ class VoiceService : Service() {
     private fun askTitle(list: Boolean, again: Boolean = false): Unit = say(
         (if (again) "Não entendi. " else "") + if (list) "Qual é o nome da lista?" else "Qual é o título?", Status.Scene.TALK,
     ) {
-        hear { text, _ ->
+        hear(free = true) { text, _ ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             val title = if (text == null) "" else NoteParser.title(text)
             when {
@@ -913,7 +935,7 @@ class VoiceService : Service() {
     private fun follow(dialog: AppointmentDialog, step: AppointmentDialog.Turn, asked: String) {
         when (step) {
             is AppointmentDialog.Turn.Ask -> say(step.text, Status.Scene.TALK) {
-                hear { text, _ ->
+                hear(free = true) { text, _ ->
                     Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
                     follow(dialog, dialog.answer(text, LocalDateTime.now()), asked)
                 }
@@ -956,7 +978,7 @@ class VoiceService : Service() {
         }
         when (step) {
             is ChangeDialog.Turn.Ask -> say(step.text, Status.Scene.TALK) {
-                hear { text, _ ->
+                hear(free = true) { text, _ ->
                     Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
                     followChange(asked) { dialog.answer(text, it) to dialog }
                 }
@@ -1254,7 +1276,7 @@ class VoiceService : Service() {
         detection?.stop()
         transcriber.stop()
         speaker.shutdown()
-        tone.release()
+        cues.release()
         audio.abandonAudioFocusRequest(focus)
         audio.abandonAudioFocusRequest(loudFocus)
         if (wakeLock.isHeld) wakeLock.release()
@@ -1367,6 +1389,7 @@ class VoiceService : Service() {
         private const val WAIT_ID = "espera"
         private const val CONFIRM_MS = 3_000L
         private const val RETRY_MS = 3_000L
+        private const val MAX_CALLED = 3
 
         fun start(context: Context) = launch(context, null)
 

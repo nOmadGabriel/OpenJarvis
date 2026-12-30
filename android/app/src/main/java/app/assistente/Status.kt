@@ -36,6 +36,18 @@ data class Status(
         @Volatile
         var voice = 0f
 
+        /** O microfone está aberto: a pessoa já pode falar. */
+        @Volatile
+        var ready = false
+
+        /** As palavras entendidas até agora nesta escuta. */
+        @Volatile
+        var words = ""
+
+        /** A tela Início está à vista e já mostra que ele ouve. */
+        @Volatile
+        var home = false
+
         @Synchronized
         fun update(change: Status.() -> Status) {
             current = current.change()

@@ -17,7 +17,7 @@ import android.speech.SpeechRecognizer
  * Transcreve uma frase em português. Prefere o reconhecedor que roda no aparelho e, se ele falhar,
  * passa para o do sistema, que pode enviar o áudio à internet. Use na thread principal.
  */
-class Transcriber(private val context: Context) {
+class Transcriber(private val context: Context, private val onReady: () -> Unit = {}) {
     private enum class Way(val label: String) {
         DEVICE("no aparelho"), SYSTEM_OFFLINE("do sistema, sem internet"), SYSTEM("do sistema (pode usar internet)")
     }
@@ -39,6 +39,10 @@ class Transcriber(private val context: Context) {
     var waited = 0L
         private set
 
+    /** Quando o microfone ficou pronto na última escuta; 0 se não ficou. */
+    var readyAt = 0L
+        private set
+
     /** Outras formas de entender a última frase, da mais provável à menos. */
     var others = emptyList<String>()
         private set
@@ -49,6 +53,8 @@ class Transcriber(private val context: Context) {
      */
     fun listen(complete: (String) -> Boolean = { false }, done: (String?, Int) -> Unit) {
         report = ""
+        readyAt = 0
+        Status.words = ""
         attempt(ways.size + 1, complete, done)
     }
 
@@ -72,6 +78,7 @@ class Transcriber(private val context: Context) {
             val quietly = code == 0 || code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
             val text = heard ?: if (quietly) partial else null
             val error = if (text != null) 0 else code
+            if (text != null) Status.words = text
             waited = if (partial == null) 0 else SystemClock.elapsedRealtime() - changedAt
             val result = if (error != 0) "código $error" else if (text == null) "vazio" else "ok"
             report += (if (report.isEmpty()) "" else "; ") + "${way.label}: $result" + if (spoke) ", ouviu voz" else ", não ouviu voz"
@@ -107,7 +114,12 @@ class Transcriber(private val context: Context) {
 
             override fun onError(error: Int) = finish(null, error)
             override fun onReadyForSpeech(params: Bundle?) {
+                if (finished) return
                 readyIn = SystemClock.elapsedRealtime() - began
+                Status.ready = true
+                // Em uma nova tentativa, o aviso já foi dado.
+                if (readyAt == 0L) onReady()
+                readyAt = SystemClock.elapsedRealtime()
             }
             override fun onBeginningOfSpeech() {
                 spoke = true
@@ -126,6 +138,7 @@ class Transcriber(private val context: Context) {
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.takeIf { it.isNotBlank() }
                 if (text == null || text == partial || finished) return
                 partial = text
+                Status.words = text
                 most = maxOf(most, text.split(' ').size)
                 spoke = true
                 changedAt = SystemClock.elapsedRealtime()
@@ -147,6 +160,7 @@ class Transcriber(private val context: Context) {
     }
 
     fun stop() {
+        Status.ready = false
         main.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null

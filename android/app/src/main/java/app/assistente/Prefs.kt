@@ -11,6 +11,21 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean("enabled", false)
         set(value) = prefs.edit().putBoolean("enabled", value).apply()
 
+    /** Toca ao começar e ao parar de ouvir. */
+    var cueSound: Boolean
+        get() = prefs.getBoolean("cueSound", true)
+        set(value) = prefs.edit().putBoolean("cueSound", value).apply()
+
+    /** Vibra quando o microfone fica pronto. */
+    var cueVibrate: Boolean
+        get() = prefs.getBoolean("cueVibrate", true)
+        set(value) = prefs.edit().putBoolean("cueVibrate", value).apply()
+
+    /** Mostra a faixa por cima dos outros apps enquanto ouve. */
+    var cueStrip: Boolean
+        get() = prefs.getBoolean("cueStrip", true)
+        set(value) = prefs.edit().putBoolean("cueStrip", value).apply()
+
     /** Guarda o diário do Modo de teste. */
     var testMode: Boolean
         get() = prefs.getBoolean("testMode", false)

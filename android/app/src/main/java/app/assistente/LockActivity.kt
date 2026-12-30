@@ -98,8 +98,8 @@ class LockActivity : Activity() {
             card.visibility = if (status.answer == null) View.VISIBLE else View.GONE
             clock.textSize = if (status.answer == null) 84f else 48f
             message.text = when {
+                status.stage == Status.Stage.LISTENING -> Status.words.ifEmpty { if (Status.ready) "Pode falar" else "Um instante" }
                 status.reply != null -> status.reply
-                status.stage == Status.Stage.LISTENING -> "Ouvindo você"
                 status.stage == Status.Stage.SEARCHING -> "Pesquisando"
                 else -> "Certo."
             }

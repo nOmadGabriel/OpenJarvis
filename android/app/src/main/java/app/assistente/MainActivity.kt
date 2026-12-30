@@ -83,6 +83,7 @@ class MainActivity : Activity() {
     private var nameChanged: () -> Unit = {}
     private lateinit var steps: List<Step>
     private var screen = Screen.HOME
+    private var resumed = false
     private var step = 0
 
     /** A nota aberta; nula enquanto uma nova não tem nada escrito. */
@@ -174,10 +175,14 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        Status.home = screen == Screen.HOME
         main.post(tick)
     }
 
     override fun onPause() {
+        resumed = false
+        Status.home = false
         keepNote()
         Notes.open = null
         main.removeCallbacks(tick)
@@ -205,6 +210,7 @@ class MainActivity : Activity() {
         keepNote = {}
         Notes.open = null
         screen = next
+        Status.home = resumed && next == Screen.HOME
         update = {}
         ui = Ui(this, prefs)
         backdrop = Backdrop.create(ui)
@@ -372,7 +378,7 @@ class MainActivity : Activity() {
             phase.text = when (now.stage) {
                 Status.Stage.OFF -> "Descansando"
                 Status.Stage.WAITING -> words.waiting
-                Status.Stage.LISTENING -> "Ouvindo você"
+                Status.Stage.LISTENING -> if (Status.ready) "Pode falar" else "Um instante"
                 Status.Stage.SEARCHING -> words.searching
                 Status.Stage.REPLYING -> if (now.scene == Status.Scene.BOARD) words.writing else "Respondendo"
             }
@@ -382,8 +388,8 @@ class MainActivity : Activity() {
                 Status.Stage.LISTENING -> words.listening
                 else -> "Toque ${words.stop} para parar"
             }
-            val empty = now.heard == null && now.reply == null
-            heard.text = if (empty) "Que horas são?" else now.heard
+            val empty = now.heard == null && now.reply == null && Status.words.isEmpty()
+            heard.text = if (empty) "Que horas são?" else if (now.stage == Status.Stage.LISTENING && Status.words.isNotEmpty()) Status.words else now.heard
             reply.text = if (empty) "Experimente isso, “por que o céu é azul?” ou “toque Legião Urbana”." else now.reply
             heard.visibility = if (heard.text.isNullOrEmpty()) View.GONE else View.VISIBLE
             reply.visibility = if (reply.text.isNullOrEmpty()) View.GONE else View.VISIBLE
@@ -891,6 +897,14 @@ class MainActivity : Activity() {
         addView(colorCard())
         addView(voiceCard().also { voiceCardView = it })
         addView(nameCard())
+        addView(
+            ui.card(14).apply {
+                addView(ui.heading("Quando ele ouvir você", 18f))
+                addView(ui.toggle("Som", "Duas notas ao começar e uma mais grave ao parar", prefs.cueSound) { prefs.cueSound = it })
+                addView(ui.toggle("Vibração", "Um toque curto quando você já pode falar", prefs.cueVibrate) { prefs.cueVibrate = it })
+                addView(ui.toggle("Faixa na tela", "Aparece sobre os outros apps, com as palavras que ele entende", prefs.cueStrip) { prefs.cueStrip = it })
+            },
+        )
         addView(
             ui.card(14).apply {
                 addView(ui.heading("Com a tela bloqueada", 18f))

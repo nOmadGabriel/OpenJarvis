@@ -16,11 +16,12 @@ object Script {
     class Result(val ok: Boolean, val at: Long, val comment: String)
 
     val tests = listOf(
-        Test("rapida", "Pesquisa mais rápida", "Diga: me explique sobre, e um assunto. A resposta deve começar antes do que nas versões anteriores."),
-        Test("sim", "Aprofundar mais rápido", "Quando ele oferecer mais, diga: sim. Ele deve continuar o mesmo assunto, sem demorar tanto."),
-        Test("varios", "Remover vários itens", "Diga: remova, dois itens que existem, e: da lista, com o nome dela. Os dois devem sair depois de você confirmar."),
+        Test("aviso", "Toque e vibração", "Chame pelo nome. Devem vir duas notas e, logo depois, uma vibração curta: aí você já pode falar."),
+        Test("faixa", "Faixa na tela", "Abra outro app e chame pelo nome. Deve aparecer uma faixa embaixo, que se mexe e mostra o que você diz."),
+        Test("nome", "Chamar de novo", "Chame pelo nome e, quando ele já estiver ouvindo, diga só o nome outra vez. Ele deve responder: estou ouvindo."),
+        Test("junto", "Nome junto do pedido", "Com ele já ouvindo, diga o nome e, em seguida: que horas são. Ele deve dizer a hora."),
+        Test("rapida", "Pesquisa mais rápida", "Diga: me explique sobre, e um assunto. Quando ele oferecer mais, diga: sim. As duas respostas devem demorar menos."),
         Test("ditado", "Corrigir durante o ditado", "Peça para adicionar itens. Enquanto dita, diga: remova, e um item que acabou de falar. Ele deve sair na hora."),
-        Test("lista", "Adicionar “na lista”", "Diga: adicione café na lista, sem o nome. Deve ir para a última lista usada."),
     )
 
     private fun store(context: Context) = context.getSharedPreferences("roteiro", Context.MODE_PRIVATE)
