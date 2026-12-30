@@ -614,10 +614,30 @@ object NoteParser {
     /** "E leite", "adicione leite": no ditado de uma lista, só "leite" é o item. */
     private val spokenAdd = Regex("^(?:(?:e|também|adicion[ae]r?|acrescent[ae]r?|inclu[ia]|coloque) +)+(?=\\S)", RegexOption.IGNORE_CASE)
 
-    private val drops = Regex("^(?:remova|remove|apague|exclua|delete)\\b")
+    /** Um pedaço do que foi dito para uma lista: itens que entram ou, com [drop], um que sai. */
+    data class Step(val drop: Boolean, val text: String)
 
-    /** No ditado de uma lista, "remova o leite" tira o item. Verbos como "cortar" podem ser uma tarefa. */
-    fun dropsItem(spoken: String): String? = looseErase(spoken)?.text?.takeIf { drops.containsMatchIn(AppointmentParser.fold(spoken).trim()) }
+    // Verbos como "tirar" e "cortar" podem ser uma tarefa da lista.
+    private val stepVerb = Regex(
+        "(?:^|(?<= ))(?<!nao )(?:(?:e|opa|ops|mas|agora) +)*(?:(remova|remove|apague|exclua|delete|retire)|(?:adicione|acrescente|inclua|coloque))(?: +|$)",
+    )
+    private val fromList = Regex(" +(?:d[ae]|dess[ae]|dest[ae]) lista(?: .*)?$")
+
+    /** Em "uva, maçã, remova a uva", os itens e a correção vêm na mesma frase, em qualquer ordem. */
+    fun steps(spoken: String): List<Step> {
+        val folded = AppointmentParser.fold(spoken)
+        val verbs = stepVerb.findAll(folded).toList()
+        val starts = listOf(0) + verbs.map { it.range.last + 1 }
+        val ends = verbs.map { it.range.first } + spoken.length
+        return starts.zip(ends).mapIndexedNotNull { i, (from, to) ->
+            val drop = i > 0 && verbs[i - 1].groups[1] != null
+            val text = spoken.substring(from, maxOf(from, to)).trim(' ', ',', '.', ';')
+            if (drop) Step(true, text.take(fromList.find(AppointmentParser.fold(text))?.range?.first ?: text.length)) else if (text.isEmpty()) null else Step(false, text)
+        }
+    }
+
+    /** O que tirar da lista: o texto dito ou o número do item. */
+    fun dropped(text: String): NoteOrder.Erase? = looseErase("remova $text")
 
     /** Fala de uma nota que existe, mas não diz o que fazer: "e leite da lista mercado". */
     fun mentions(spoken: String, titles: List<String>): Boolean {

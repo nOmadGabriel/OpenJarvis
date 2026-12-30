@@ -327,11 +327,29 @@ class NotesTest {
     fun `itens ditados ficam limpos`() {
         assertEquals(listOf("Leite", "Ovos", "Pão"), NoteParser.items("e leite, adicione ovos e coloque pão"))
         assertEquals(listOf("Escova"), NoteParser.items("escova"))
-        assertEquals("Leite", NoteParser.dropsItem("remova o leite"))
-        listOf("cortar cabelo", "limpar a casa", "tirar o lixo", "leite").forEach { assertEquals(it, null, NoteParser.dropsItem(it)) }
+        listOf("cortar cabelo", "limpar a casa", "tirar o lixo", "leite", "não remova o leite").forEach { assertEquals(it, listOf(NoteParser.Step(false, it)), NoteParser.steps(it)) }
         val note = Note(1, "Mercado", "Leite\nPão integral\nOvos", 0, list = true)
         assertEquals(setOf("Leite", "Pão integral"), NoteEdit.items(note, "pão integral leite").toSet())
         assertEquals(emptyList<String>(), NoteEdit.items(note, "leite e café"))
+    }
+
+    @Test
+    fun `corrige a lista no meio da frase`() {
+        fun edit(body: String, said: String, recent: Int = 0, locked: Boolean = false) = NoteEdit.apply(Note(1, "Mercado", body, 0, list = true), NoteParser.steps(said), recent, locked)
+        assertEquals("Arroz\nMaçã", edit("Arroz", "uva maçã remova a uva").body)
+        assertEquals("Anotei e apaguei Uva. Ficou: Maçã.", edit("Arroz", "uva maçã remova a uva").tell())
+        assertEquals("Maçã\nPera", edit("", "uva, maçã, remova a uva e adicione pera").body)
+        assertEquals("Leite", edit("Leite\nOvos", "Remova os ovos").body)
+        assertEquals("Leite", edit("Leite\nOvos\nPão", "remova ovos e pão").body)
+        assertEquals("Leite", edit("Leite\nOvos\nPão", "remova os itens ovos pão da lista").body)
+        assertEquals("Leite", edit("Leite\nOvos", "remova o último item").body)
+        assertEquals("Leite", edit("Leite", "uva remova isso").body)
+        // De um item antigo não corta só um pedaço.
+        edit("Pão integral", "remova o pão").let { assertEquals("Pão integral", it.body); assertEquals("Não encontrei Pão na lista.", it.tell()) }
+        // Com a tela bloqueada, só sai o que acabou de ser dito.
+        edit("Leite", "remova o leite", locked = true).let { assertEquals("Leite", it.body); assertTrue(it.blocked) }
+        assertEquals("Leite", edit("Leite\nOvos", "remova os ovos", recent = 1, locked = true).body)
+        assertEquals("Não entendi o que apagar.", edit("Leite", "remova").tell())
     }
 
     @Test

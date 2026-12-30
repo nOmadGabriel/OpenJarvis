@@ -67,10 +67,10 @@ object CommandParser {
     )
     private val spotify = Regex("(?:(?:me|pode|voce) )*(?:pesquis|procur|busc|busqu)\\w* (?=.*\\bspotify\\b)(?:(?:no|pelo) spotify )?(.+?)(?: (?:(?:no|pelo|do) spotify|(?:pra|para) mim))*")
     private val filler = Regex(
-        "^(?:(?:a|as|o|um|uma|umas|alguma) )?(?:(?:musicas?|cancao|banda|som) (?:(?:d[aeo]s?|chamada) )?)?",
+        "^(?:(?:a|as|o|um|uma|umas|alguma) )?(?:(?:banda|cantora?|artista|rapper|dupla) (?:chamad[oa] )?|(?:musicas?|cancao|som) (?:d[aeo]s? (?:(?:banda|cantora?|artista|rapper|dupla) )?|chamada )?)?",
     )
 
-    private val kind = Regex("\\b(?:(musica|cancao|som)|(banda))\\b")
+    private val kind = Regex("\\b(?:(musica|cancao|som)|(banda|cantora?|artista|rapper|dupla))\\b")
     private val by = Regex(
         " (?:(?:d[aeo]s?|com|pel[ao]|(?:cantada|tocada|interpretada) pel[ao]) (?:banda|cantora?|grupo|dupla|artista|rapper)" +
             "|(?:cantada|tocada|interpretada) (?:por|pel[ao]s?)) (.+)$",
@@ -175,7 +175,7 @@ object CommandParser {
     private fun song(said: String): Command.Play {
         val folded = AppointmentParser.fold(said)
         val skip = (filler.find(folded)?.value?.length ?: 0).let { if (it < said.length) it else 0 }
-        val named = kind.find(folded.substring(0, skip))
+        val named = kind.findAll(folded.substring(0, skip)).lastOrNull()
         val singer = by.find(folded, skip)?.takeIf { it.range.first > skip }
         if (singer != null) {
             val song = said.substring(skip, singer.range.first)

@@ -233,6 +233,7 @@ class ResearchTest {
             "Me explique sobre solstício" to "solsticio", "o que é o equinócio?" to "equinocio", "Quem foi Santos Dumont" to "santos dumont", "me traga informações sobre a segunda guerra mundial" to "segunda guerra mundial",
             "Pesquise sobre: abelhas" to "abelhas", "pesquise carros elétricos" to "carros eletricos", "queria saber mais sobre vulcões, por favor" to "vulcoes",
         ).forEach { (said, topic) -> assertEquals(said, topic, topic(said)) }
+        assertEquals("motores de carro de formula 1", topic("Me explique sobre motores de carro de Fórmula 1"))
         listOf("Por que o céu é azul?", "me explica como funciona um motor", "o que é isso", "quem ganhou o jogo de ontem", "me fala mais sobre ele", "o que é melhor para dor de cabeça forte à noite")
             .forEach { assertNull(it, topic(it)) }
         assertNull(Research.plainTopic(listOf(Message(true, "a"), Message(false, "b"), Message(true, "e sobre marte"))))
@@ -254,11 +255,20 @@ class ResearchTest {
             val steps = java.util.Collections.synchronizedList(mutableListOf<String>())
             val began = System.nanoTime()
             assertEquals("Oi. Tudo bem.", research.ask(question, today, { steps += it }) { heard += it }.text)
-            assertTrue((System.nanoTime() - began) / 1e9 in 3.9..6.5)
+            assertTrue((System.nanoTime() - began) / 1e9 in 1.9..4.5)
             assertTrue(steps.toString(), steps.any { "respondeu antes" in it })
-            Thread.sleep(3_500)
+            Thread.sleep(5_500)
             assertEquals("a resposta atrasada não entra", 1, heard.size)
             assertTrue(asked.any { "3.1" in it })
+        }
+    }
+
+    @Test
+    fun `um sim sem artigos nao espera outro tema`() {
+        google(listOf(piece("Oi. Tudo bem. ")), { path: String -> if ("2.5" in path) 404 else 200 }) { research, asked ->
+            val steps = java.util.Collections.synchronizedList(mutableListOf<String>())
+            research.ask(listOf(Message(true, "Por que o céu é azul?"), Message(false, "Por causa da luz. Quer mais?"), Message(true, "sim")), today, { steps += it })
+            assertTrue(asked.toString(), asked.none { ":generateContent" in it })
         }
     }
 }

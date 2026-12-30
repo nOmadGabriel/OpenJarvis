@@ -8,8 +8,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFocusRequest
@@ -80,6 +82,7 @@ class VoiceService : Service() {
         recitals = Recitals(this)
         clock = ClockControl(this)
         cues = Cues(this, prefs)
+        registerReceiver(unplugged, IntentFilter(Intent.ACTION_POWER_DISCONNECTED))
         transcriber = Transcriber(this) { cues.ready() }
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "assistente:escuta")
@@ -137,6 +140,15 @@ class VoiceService : Service() {
         ready()
         if (!talking) Status.update { copy(stage = Status.Stage.WAITING, error = null) }
         return true
+    }
+
+    /** Carregar estraga a medição da bateria, então ela recomeça ao tirar da tomada. */
+    private val unplugged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            prefs.batteryStart = batteryPercent(context)
+            prefs.batteryStartAt = System.currentTimeMillis()
+            prefs.wakeCount = 0
+        }
     }
 
     private fun ready() {
@@ -647,6 +659,16 @@ class VoiceService : Service() {
             return if (note == null && title == null) askTitle(list) else begin(title.orEmpty(), note, note?.list ?: list, order.new)
         }
         val name = note?.title ?: title.orEmpty()
+        val steps = if (note?.list ?: list) NoteParser.steps(text) else emptyList()
+        if (steps.any { it.drop }) {
+            val done = NoteEdit.apply(note ?: Note(0, name, "", 0, list = true), steps, locked = locked())
+            val saved = if (note != null) notes.put(note.title, done.body, note.id) else notes.put(name, done.body, list = true)
+            if (order.new) showNote(saved)
+            remember(asked, "Anotou e corrigiu")
+            val put = saved.lines.takeLast(done.recent)
+            val what = if (put.isEmpty()) "" else "Anotei na ${saved.called}: ${put.joinToString(", ").trimEnd('.')}. "
+            return say(what + done.copy(added = 0, left = null).tell(), Status.Scene.TALK)
+        }
         val lines = if (note?.list ?: list) NoteParser.items(text) else listOf(text)
         val saved = if (note != null) notes.append(note, lines) else notes.put(name, lines.joinToString("\n"), list = list)
         if (order.new) showNote(saved)
@@ -695,17 +717,19 @@ class VoiceService : Service() {
      * Com [fresh], a nota nasceu neste ditado.
      */
     private fun dictate(
-        title: String, note: Note?, prompt: String, list: Boolean, count: Int = 0, silent: Boolean = false, before: Note? = null, fresh: Boolean = false,
+        title: String, note: Note?, prompt: String, list: Boolean, count: Int = 0, silent: Boolean = false, before: Note? = null, fresh: Boolean = false, recent: Int = 0,
     ): Unit = say(prompt, Status.Scene.TALK) {
         hear(NoteParser::surelyEnds, dictation = true) { text, error ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             Notes.dictating = note?.id
             when {
                 locked() && !prefs.writeNotesLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
-                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", list, count, silent = true, before, fresh)
+                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", list, count, silent = true, before, fresh, recent)
                 text != null && count > 0 && note != null && NoteParser.undoes(text) -> runCatching {
-                    if (before == null) return@runCatching dictate(title, note, "Só consigo apagar ${if (list) "o último item" else "a última frase"}. O que mais?", list, count, fresh = fresh)
-                    dictate(title, notes.put(note.title, before.body, note.id), "Apaguei. O que mais?", list, count, fresh = fresh)
+                    if (before == null) return@runCatching dictate(title, note, "Só consigo apagar ${if (list) "o último item" else "a última frase"}. O que mais?", list, count, fresh = fresh, recent = recent)
+                    val now = notes.get(note.id) ?: note
+                    val rest = (recent - (now.lines.size - before.lines.size)).coerceIn(0, before.lines.size)
+                    dictate(title, notes.put(note.title, before.body, note.id), "${if (now.lines.size < before.lines.size) "Coloquei de volta" else "Apaguei"}. O que mais?", list, count, fresh = fresh, recent = rest)
                 }.onFailure(::notesFailed)
                 text == null || NoteParser.endsDictation(text) -> runCatching {
                     // Só o título também vale: a nota fica pronta para completar depois.
@@ -720,15 +744,13 @@ class VoiceService : Service() {
                         Status.Scene.TALK,
                     )
                 }.onFailure(::notesFailed)
-                list && note != null && NoteParser.dropsItem(text) != null -> runCatching {
-                    val said = NoteParser.dropsItem(text)!!
-                    val now = checkNotNull(notes.get(note.id)) { "a nota sumiu" }
-                    val spot = NoteEdit.find(now, said).singleOrNull { it.sure }
-                    when {
-                        locked() -> dictate(title, note, "Para apagar, desbloqueie o celular. O que mais?", list, count, before = before, fresh = fresh)
-                        spot == null -> dictate(title, note, "Não encontrei esse item. O que mais?", list, count, before = before, fresh = fresh)
-                        else -> dictate(title, notes.put(now.title, NoteEdit.without(spot, spot.part), now.id), "Apaguei ${spot.partText}. O que mais?", list, count, before = now, fresh = fresh)
-                    }
+                list && NoteParser.steps(text).any { it.drop } -> runCatching {
+                    val now = note?.let { checkNotNull(notes.get(it.id)) { "a nota sumiu" } }
+                    val done = NoteEdit.apply(now ?: Note(0, title, "", 0, list = true), NoteParser.steps(text), recent, locked())
+                    val saved = if (now != null) notes.put(now.title, done.body, now.id) else notes.put(title, done.body, list = true).also(::showNote)
+                    val changed = done.added > 0 || done.gone.isNotEmpty()
+                    val last = if (changed) now ?: saved.copy(body = "") else before
+                    dictate(title, saved, "${done.tell()} O que mais?", list, if (changed) maxOf(count + done.added, 1) else count, before = last, fresh = fresh, recent = done.recent)
                 }.onFailure(::notesFailed)
                 else -> runCatching {
                     val lines = if (list) NoteParser.items(text) else listOfNotNull(NoteParser.tidy(text))
@@ -739,7 +761,7 @@ class VoiceService : Service() {
                         !list && count > 0 && lines.isNotEmpty() -> notes.extend(old, lines[0])
                         else -> notes.append(old, lines)
                     }
-                    dictate(title, saved, "Anotei. O que mais?", list, count + lines.size, before = old ?: saved.copy(body = ""), fresh = fresh)
+                    dictate(title, saved, "Anotei. O que mais?", list, count + lines.size, before = old ?: saved.copy(body = ""), fresh = fresh, recent = recent + lines.size)
                 }.onFailure(::notesFailed)
             }
         }
@@ -1277,6 +1299,7 @@ class VoiceService : Service() {
         transcriber.stop()
         speaker.shutdown()
         cues.release()
+        unregisterReceiver(unplugged)
         audio.abandonAudioFocusRequest(focus)
         audio.abandonAudioFocusRequest(loudFocus)
         if (wakeLock.isHeld) wakeLock.release()

@@ -57,6 +57,79 @@ object NoteEdit {
         return if (left.isEmpty() && found.size > 1) found else emptyList()
     }
 
+    /** O resultado de [apply]. [recent] é quantos itens do fim foram ditos agora; [left], o que sobrou de um item cortado. */
+    data class Edited(
+        val body: String, val recent: Int, val added: Int, val gone: List<String>, val left: String?, val missed: List<String>, val blocked: Boolean,
+    ) {
+        /** O que aconteceu, para dizer à pessoa. */
+        fun tell(): String {
+            val did = listOfNotNull("anotei".takeIf { added > 0 }, gone.joinToString(" e ").ifEmpty { null }?.let { "apaguei $it" }).joinToString(" e ")
+            return listOfNotNull(
+                NoteParser.capital(did).ifEmpty { null }, left?.let { "Ficou: ${it.trimEnd('.')}" },
+                missed.joinToString(" e ").ifEmpty { null }?.let { "Não encontrei $it na lista" },
+                "Para apagar o que já estava nela, desbloqueie o celular".takeIf { blocked },
+            ).ifEmpty { listOf("Não entendi o que apagar") }.joinToString("") { "$it. " }.trim()
+        }
+    }
+
+    /**
+     * Põe e tira itens na ordem em que foram ditos. Os últimos [recent] itens são deste ditado.
+     * Só neles vale cortar parte de um item, porque a transcrição junta "uva, maçã" em "uva maçã". Com [locked], só eles podem sair.
+     */
+    fun apply(note: Note, steps: List<NoteParser.Step>, recent: Int = 0, locked: Boolean = false): Edited {
+        var body = note.body
+        var fresh = recent
+        var added = 0
+        var left: String? = null
+        var blocked = false
+        val gone = mutableListOf<String>()
+        val missed = mutableListOf<String>()
+        fun size() = if (body.isEmpty()) 0 else body.lines().size
+        fun leave(next: String, name: String, new: Boolean) {
+            val before = size()
+            body = next
+            if (new) fresh -= before - size()
+            gone += name.trimEnd('.')
+        }
+
+        /** Tira [said]; falso se não achou. */
+        fun drop(said: String): Boolean {
+            val now = note.copy(body = body)
+            val found = find(now, said)
+            fun new(spot: Spot) = spot.line >= size() - fresh
+            val spot = found.lastOrNull { it.sure && new(it) } ?: found.lastOrNull { it.sure } ?: found.lastOrNull(::new) ?: return false
+            if (locked && !new(spot)) {
+                blocked = true
+                return true
+            }
+            val rows = size()
+            leave(without(spot, if (spot.sure) spot.part else spot.exact), if (spot.sure) spot.partText else spot.exactText, new(spot))
+            left = if (size() == rows) body.lines()[spot.line] else null
+            return true
+        }
+        for (step in steps) {
+            if (!step.drop) {
+                val items = NoteParser.items(step.text)
+                body = (listOf(body).filter { it.isNotEmpty() } + items).joinToString("\n")
+                fresh += items.size
+                added += items.size
+                continue
+            }
+            val order = NoteParser.dropped(step.text) ?: continue
+            val place = order.line
+            val said = order.text
+            if (place != null) {
+                val cut = line(note.copy(body = body), place)
+                val new = place == -1 && fresh > 0
+                if (cut == null) missed += "esse item" else if (locked && !new) blocked = true else leave(cut.second, cut.first, new)
+            } else if (said != null && !drop(said)) {
+                val each = items(note.copy(body = body), said).ifEmpty { NoteParser.items(said) }
+                if (each.size < 2) missed += said else missed += each.filterNot(::drop)
+            }
+        }
+        return Edited(body, fresh, added, gone, left, missed, blocked)
+    }
+
     private fun spots(note: Note, index: Int, line: String, asked: List<String>): List<Spot> {
         val folded = AppointmentParser.fold(line)
         val words = word.findAll(folded).filter { it.value !in small || it.value in asked }.toList()

@@ -5,10 +5,8 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
-import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.json.JSONArray
@@ -64,13 +62,16 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
 
     private fun look(address: String, conversation: List<Message>, onStep: (String) -> Unit): List<Wikipedia.Article> {
         // No Consultório a IA confere antes se o tema cita alguém.
-        val said = if (prefs?.skin == Skin.CLINIC) null else plainTopic(conversation)
+        val go = accepted(conversation)
+        val said = if (prefs?.skin == Skin.CLINIC) null else plainTopic(if (go) conversation.take(1) else conversation)
+        if (said == null && go) {
+            // Um "sim" não traz tema novo, então não vale outra espera.
+            onStep("segue sem a Wikipédia")
+            return emptyList()
+        }
         val topic = said ?: run {
-            val asking = FutureTask { runCatching { call("$address:generateContent", topicRequest(conversation)) } }
-            thread(isDaemon = true, name = "tema") { asking.run() }
-            val body = try {
-                asking.get(TOPIC_MS, TimeUnit.MILLISECONDS).getOrThrow()
-            } catch (e: TimeoutException) {
+            val body = askTopic(address, topicRequest(conversation))
+            if (body == null) {
                 onStep("tema demorou, segue sem a Wikipédia")
                 return emptyList()
             }
@@ -79,6 +80,24 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
         onStep(if (topic == null) "tema: nenhum" else if (said != null) "tema pela frase" else "tema escolhido")
         if (topic == null) return emptyList()
         return Wikipedia.search(topic).also { onStep("Wikipédia: ${it.size} artigos") }
+    }
+
+    /** Pede o tema e, se demorar, pede também ao modelo reserva. Nulo se nenhum respondeu a tempo. */
+    private fun askTopic(address: String, body: String): String? {
+        val answers = LinkedBlockingQueue<Pair<Boolean, Result<String>>>()
+        fun ask(main: Boolean, address: String) = thread(isDaemon = true, name = "tema") {
+            answers += main to runCatching { call("$address:generateContent", body) }
+        }
+        val end = System.nanoTime() + TOPIC_MS * 1_000_000
+        ask(true, address)
+        var next = answers.poll(TOPIC_SLOW_MS, TimeUnit.MILLISECONDS)
+        if (next == null) ask(false, "$base/$BACKUP")
+        while (true) {
+            val (main, answer) = next ?: answers.poll(end - System.nanoTime(), TimeUnit.NANOSECONDS) ?: return null
+            // A falha do modelo principal decide o que tentar depois; a do reserva não importa.
+            if (main || answer.isSuccess) return answer.getOrThrow()
+            next = null
+        }
     }
 
     /**
@@ -228,8 +247,9 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models"
         /** Tem cota própria no plano grátis. */
         private const val BACKUP = "gemini-3.1-flash-lite"
-        private const val SLOW_MS = 4_000L
+        private const val SLOW_MS = 2_000L
         private const val TOPIC_MS = 3_000L
+        private const val TOPIC_SLOW_MS = 1_000L
         private const val HOUR_MS = 60 * 60 * 1000L
         private const val WEEK_MS = 7 * 24 * HOUR_MS
 
@@ -324,7 +344,7 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
             val said = conversation.singleOrNull()?.text ?: return null
             val soft = AppointmentParser.fold(said).replace(Regex("[^a-z0-9]+"), " ").trim()
             val topic = asks.find(soft)?.groupValues?.get(1)?.removeSuffix(" por favor")?.removeSuffix(" pra mim")?.removeSuffix(" para mim") ?: return null
-            return topic.takeIf { it.split(' ').size <= 5 && it.length > 2 && !unclear.containsMatchIn(it) }
+            return topic.takeIf { it.split(' ').size <= 7 && it.length > 2 && !unclear.containsMatchIn(it) }
         }
 
         private val accepts = Regex(
@@ -333,9 +353,11 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
 
         /** Se a pessoa só aceitou aprofundar, os artigos da resposta anterior ainda servem. */
         fun known(conversation: List<Message>): List<Wikipedia.Article>? {
-            val said = AppointmentParser.fold(conversation.last().text).replace(Regex("[^a-z0-9]+"), " ").trim()
-            return conversation.dropLast(1).lastOrNull()?.material?.takeIf { it.isNotEmpty() && accepts.matches(said) }
+            return conversation.dropLast(1).lastOrNull()?.material?.takeIf { it.isNotEmpty() && accepted(conversation) }
         }
+
+        private fun accepted(conversation: List<Message>) =
+            conversation.size > 1 && accepts.matches(AppointmentParser.fold(conversation.last().text).replace(Regex("[^a-z0-9]+"), " ").trim())
 
         /** O tema escolhido pela IA, ou nulo quando a enciclopédia não ajuda. */
         fun topic(body: String): String? {
