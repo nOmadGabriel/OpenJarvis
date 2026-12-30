@@ -294,4 +294,32 @@ class NotesTest {
         assertEquals(4, times.map { it.id }.toSet().size)
         folder.deleteRecursively()
     }
+
+    @Test
+    fun `adicionar do jeito que a pessoa fala`() {
+        val titles = listOf("Mercado", "Lista de compras")
+        fun write(said: String) = (CommandParser.parse(said, now, titles = titles) as? Command.Note)?.order as? NoteOrder.Write
+        listOf("na lista mercado adicione café", "na lista de mercado, coloque café", "abra a lista mercado e adicione café", "adicione café na lista mercado").forEach {
+            assertEquals(it, "Café", write(it)?.text)
+            assertTrue(it, write(it)?.note.orEmpty().contains("mercado", ignoreCase = true))
+        }
+        val loose = (CommandParser.parse("na lista mercado adicione café", now) as Command.Note).order as NoteOrder.Write
+        assertEquals("Café", loose.text)
+        assertEquals("abra", NoteOrder.Open("lista de mercado"), (CommandParser.parse("abra a lista mercado", now, titles = listOf("Lista mercado")) as Command.Note).order.let { order -> (order as NoteOrder.Open).copy(note = order.note?.lowercase()) })
+        listOf("adicione itens na lista mercado", "adicione mais itens na lista de compras", "na lista mercado adicione novos itens").forEach {
+            assertTrue(it, write(it) != null)
+            assertEquals(it, null, write(it)?.text)
+        }
+        assertEquals(NoteOrder.Write(NoteParser.RECENT, "Feijão e arroz"), NoteParser.looseAdd("adicione feijão e arroz"))
+        listOf("adicione dentista na agenda", "adicione essa música na fila", "o que é feijão", "adicione cinco minutos no timer").forEach { assertEquals(it, null, NoteParser.looseAdd(it)) }
+        val erase = (CommandParser.parse("remova apague o feijão da lista mercado", now, titles = titles) as Command.Note).order as NoteOrder.Erase
+        assertEquals("feijão", erase.text?.lowercase()?.removePrefix("o "))
+        assertEquals("tira de bacon", ((CommandParser.parse("remova tira de bacon da lista mercado", now, titles = titles) as Command.Note).order as NoteOrder.Erase).text?.lowercase())
+    }
+
+    @Test
+    fun `sim continua a pesquisa`() {
+        listOf("sim", "quero", "pode ser", "claro", "quero sim", "é", "me conta").forEach { assertFalse(it, Ask.refuses(it)) }
+        listOf("manda uma mensagem para a Ana", "qual é a minha senha do banco").forEach { assertTrue(it, Ask.refuses(it)) }
+    }
 }

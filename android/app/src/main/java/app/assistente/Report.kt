@@ -16,14 +16,12 @@ object Script {
     class Result(val ok: Boolean, val at: Long, val comment: String)
 
     val tests = listOf(
-        Test("hora", "Pedido simples", "Chame pelo nome e pergunte: que horas são? Ele deve responder logo."),
-        Test("pesquisa", "Pesquisa do seu jeito", "Peça uma explicação sobre qualquer assunto, sem dizer “pesquise”. A voz deve começar antes de o texto terminar."),
-        Test("ruido", "Chamar com música tocando", "Deixe uma música tocando no celular e chame pelo nome."),
-        Test("musica", "Música com a tela bloqueada", "Bloqueie a tela e peça uma música. Ele deve pedir o desbloqueio e tocar a música certa."),
-        Test("lista", "Criar uma lista", "Diga: crie uma lista de teste. Dite três itens e diga pronto. Cada item deve ficar em uma linha."),
-        Test("apagar", "Apagar um item por voz", "Peça para apagar um dos itens da lista de teste e confirme."),
-        Test("leitura", "Leitura marcada no silencioso", "Marque a leitura da lista de teste para daqui a alguns minutos, ponha no silencioso e bloqueie a tela."),
-        Test("alarme", "Alarme com a tela bloqueada", "Bloqueie a tela e peça um alarme para daqui a alguns minutos. Quando tocar, peça para parar."),
+        Test("sim", "Responder “sim” na pesquisa", "Pergunte sobre um assunto. Quando ele oferecer mais, diga: sim. Ele deve continuar o assunto."),
+        Test("solto", "Adicionar sem dizer a lista", "Diga: adicione feijão e arroz. Ele deve anotar na última lista usada e dizer qual foi."),
+        Test("antes", "Dizer a lista primeiro", "Diga: na lista, e o nome dela, adicione café. Deve entrar um item novo."),
+        Test("itens", "Adicionar vários itens", "Diga: adicione itens na lista, e o nome dela. Ele deve pedir os itens, em vez de escrever “itens”."),
+        Test("leitura", "Leitura marcada no silencioso", "Na aba Notas, ligue “Ler também no Não perturbe”. Marque uma leitura, ponha no silencioso, bloqueie a tela e espere."),
+        Test("musica", "Música com a tela bloqueada", "Bloqueie a tela, peça uma música que nunca pediu e desbloqueie. Ela deve começar mais rápido que antes."),
     )
 
     private fun store(context: Context) = context.getSharedPreferences("roteiro", Context.MODE_PRIVATE)

@@ -164,7 +164,7 @@ class Ui(val context: Context, val skin: Skin, color: Int) {
     )
 
     @SuppressLint("UseSwitchCompatOrMaterialCode") // Sem AndroidX: o componente do sistema basta.
-    fun toggle(title: String, note: String, checked: Boolean, change: (Boolean) -> Unit): View {
+    fun toggle(title: String, note: String, checked: Boolean, ink: Int? = null, change: (Boolean) -> Unit): View {
         val switch = Switch(context).apply {
             isChecked = checked
             contentDescription = title
@@ -177,8 +177,8 @@ class Ui(val context: Context, val skin: Skin, color: Int) {
         return row(12).apply {
             addView(
                 column().apply {
-                    addView(text(title, 16f, 700))
-                    addView(text(note, 14f, color = skin.soft))
+                    addView(text(title, 16f, 700, ink ?: skin.text))
+                    addView(text(note, 14f, color = ink ?: skin.soft))
                 },
                 LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
             )

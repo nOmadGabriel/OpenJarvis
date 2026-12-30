@@ -21,6 +21,11 @@ class Prefs(context: Context) {
         get() = prefs.getLong("exitsSeen", 0)
         set(value) = prefs.edit().putLong("exitsSeen", value).apply()
 
+    /** Lê as notas marcadas mesmo com o Não perturbe ligado. */
+    var readInDisturb: Boolean
+        get() = prefs.getBoolean("readInDisturb", false)
+        set(value) = prefs.edit().putBoolean("readInDisturb", value).apply()
+
     var name: String
         get() = prefs.getString("name", null) ?: "Jarvis"
         set(value) = prefs.edit().putString("name", value.trim().ifEmpty { "Jarvis" }).apply()

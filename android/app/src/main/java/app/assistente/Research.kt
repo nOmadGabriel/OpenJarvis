@@ -34,11 +34,11 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
     data class Way(val model: String, val search: Boolean)
 
     /** [onText] recebe a resposta aos poucos: a cada vez, tudo o que já chegou, até a última frase completa. */
-    fun ask(conversation: List<Message>, today: LocalDate, onText: (String) -> Unit = {}): Answer {
+    fun ask(conversation: List<Message>, today: LocalDate, onStep: (String) -> Unit = {}, onText: (String) -> Unit = {}): Answer {
         val now = System.currentTimeMillis()
         val last = prefs?.researchWay?.takeIf { now < prefs.researchUntil }
         return firstWorking(listOfNotNull(last) + WAYS, { available(call("$base?pageSize=1000", null)) }) { way ->
-            answer(way, conversation, today, onText).also {
+            answer(way, conversation, today, onStep, onText).also {
                 if (way == last) return@also
                 prefs?.researchWay = way
                 // Um modelo reserva pode ter servido só porque o preferido estava ocupado, então dura pouco.
@@ -47,11 +47,13 @@ class Research(private val key: String, private val prefs: Prefs? = null, privat
         }
     }
 
-    private fun answer(way: Way, conversation: List<Message>, today: LocalDate, onText: (String) -> Unit): Answer {
+    private fun answer(way: Way, conversation: List<Message>, today: LocalDate, onStep: (String) -> Unit, onText: (String) -> Unit): Answer {
         val address = "$base/${way.model}"
         if (way.search) return parse(stream(address, request(conversation, today, true), onText))
         val topic = topic(call("$address:generateContent", topicRequest(conversation)))
+        onStep(if (topic == null) "tema: nenhum" else "tema escolhido")
         val articles = topic?.let(Wikipedia::search).orEmpty()
+        if (topic != null) onStep("Wikipédia: ${articles.size} artigos")
         return cite(parse(stream(address, request(conversation, today, false, articles), onText)), articles)
     }
 

@@ -7,6 +7,8 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import java.util.Collections
+import java.util.concurrent.FutureTask
 import kotlin.concurrent.thread
 
 /**
@@ -36,6 +38,22 @@ class SpotifySearch(
         search++
     }
 
+    private class Lookup(val order: Command.Play, val others: List<Command.Play>, val task: FutureTask<TrackFinder.Answer>, val steps: List<Pair<Long, String>>)
+
+    private var ready: Lookup? = null
+
+    /** Já procura a música enquanto o app ainda fala ou espera o desbloqueio. */
+    fun prepare(order: Command.Play, others: List<Command.Play> = emptyList()) {
+        ready = lookup(order, others)
+    }
+
+    private fun lookup(order: Command.Play, others: List<Command.Play>): Lookup {
+        val steps = Collections.synchronizedList(mutableListOf<Pair<Long, String>>())
+        val task = FutureTask { finder.find(order, others) { steps += SystemClock.elapsedRealtime() to it } }
+        thread(name = "musica-busca") { task.run() }
+        return Lookup(order, others, task, steps)
+    }
+
     fun play(order: Command.Play, others: List<Command.Play> = emptyList(), done: (Result) -> Unit) {
         val current = ++search
         began = SystemClock.elapsedRealtime()
@@ -62,34 +80,35 @@ class SpotifySearch(
             end(if (opened) Result.OPENED else Result.NOT_INSTALLED)
         }
 
+        val found = ready?.takeIf { it.order == order && it.others == others } ?: lookup(order, others)
+        ready = null
         thread(name = "musica") {
-            val steps = mutableListOf<String>()
-            val answer = finder.find(order, others) { steps += it }
-            val found = answer.found
+            val answer = found.task.get()
+            val track = answer.found
             fun open() {
-                if (found == null) return openSearch(answer.order)
+                if (track == null) return openSearch(answer.order)
                 val before = sound()
-                val opened = music.openTrack(found.address)
+                val opened = music.openTrack(track.address)
                 note("Abrir a música: ${yes(opened)}")
                 if (!opened) return openSearch(answer.order)
                 // Sem o controle de música não dá para conferir, mas o endereço costuma tocar.
                 if (!access) return end(Result.UNSURE)
-                await(current, OPEN_MS, { started(before, found) }) { playing ->
+                await(current, OPEN_MS, { started(before, track) }) { playing ->
                     if (playing) return@await end(Result.PLAYING)
                     // Ao abrir, o Spotify volta parado na última música ouvida: dar o play nela tocaria a errada.
                     val now = sound()
-                    val loaded = now != null && (asked(now, found) || (before?.track != null && now.track != null && now.track != before.track))
+                    val loaded = now != null && (asked(now, track) || (before?.track != null && now.track != null && now.track != before.track))
                     // Com o Spotify fechado, o primeiro pedido pode se perder enquanto ele carrega.
-                    val again = if (loaded) resume() else music.openTrack(found.address)
+                    val again = if (loaded) resume() else music.openTrack(track.address)
                     note("${if (loaded) "Tocar o que carregou" else "Abrir a música de novo"}: ${yes(again)}")
-                    await(current, AGAIN_MS, { started(before, found) }) { finally ->
+                    await(current, AGAIN_MS, { started(before, track) }) { finally ->
                         end(if (finally) Result.PLAYING else Result.OPENED)
                     }
                 }
             }
             main.post {
                 if (search != current) return@post
-                steps.forEach(::note)
+                found.steps.toList().forEach { (at, text) -> note(text, at) }
                 if (!locked()) return@post open()
                 await(current, UNLOCK_MS, { !locked() }) { free ->
                     note("Desbloqueou: ${yes(free)}")
@@ -140,8 +159,8 @@ class SpotifySearch(
 
     private fun yes(value: Boolean) = if (value) "sim" else "não"
 
-    private fun note(text: String) {
-        notes += "%.1f s  %s".format((SystemClock.elapsedRealtime() - began) / 1000f, text)
+    private fun note(text: String, at: Long = SystemClock.elapsedRealtime()) {
+        notes += "%.1f s  %s".format((at - began) / 1000f, text)
     }
 
     private companion object {

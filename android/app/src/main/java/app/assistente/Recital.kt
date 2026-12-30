@@ -125,16 +125,26 @@ class RecitalReceiver : BroadcastReceiver() {
             // Nota sem texto: não há o que ler, então fica quieto.
             val full = due.filter { r -> (if (r.note == null) notes.all() else listOfNotNull(notes.get(r.note))).any { it.lines.isNotEmpty() } }
             val (late, ready) = full.partition { it.next < now.minusMinutes(LATE_MINUTES) }
-            late.forEach { notice(context, it) }
+            late.forEach { notice(context, it, "O celular estava desligado ou ocupado.") }
             if (ready.isEmpty()) return
-            if (quiet(context) || !VoiceService.recite(context, ready.map { it.note })) ready.forEach { notice(context, it) }
+            val why = quiet(context)
+            Diary.add("Hora de ler ${ready.size}: ${why ?: "pode falar"}")
+            if (why != null) return ready.forEach { notice(context, it, why) }
+            if (!VoiceService.recite(context, ready.map { it.note })) ready.forEach { notice(context, it, "O Android não deixou ler na hora.") }
         }
 
-        /** Em ligação ou no Não perturbe não fala. O silencioso sozinho não impede. */
-        fun quiet(context: Context): Boolean {
+        /**
+         * Por que não pode falar agora, ou nulo se pode. O silencioso sozinho não impede, mas alguns celulares ligam o Não perturbe junto com ele;
+         * a pessoa escolhe se quer ouvir mesmo assim. No silêncio total, nem o alarme toca.
+         */
+        fun quiet(context: Context): String? {
             val filter = context.getSystemService(NotificationManager::class.java).currentInterruptionFilter
-            val disturb = filter == NotificationManager.INTERRUPTION_FILTER_ALL || filter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
-            return !disturb || context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
+            val free = filter == NotificationManager.INTERRUPTION_FILTER_ALL || filter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+            return when {
+                context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL -> "Você estava em uma ligação."
+                free || filter != NotificationManager.INTERRUPTION_FILTER_NONE && Prefs(context).readInDisturb -> null
+                else -> "O Não perturbe estava ligado."
+            }
         }
 
         @SuppressLint("MissingPermission") // USE_EXACT_ALARM vem com a instalação; no Android 12 pode ser negada.
@@ -152,10 +162,11 @@ class RecitalReceiver : BroadcastReceiver() {
             }
         }
 
-        fun notice(context: Context, recital: Recital) = notice(context, recital.note, "Era para ${Say.at(recital.next.toLocalTime())}.")
+        private fun notice(context: Context, recital: Recital, why: String) = notice(context, recital.note, "Era para ${Say.at(recital.next.toLocalTime())}. $why")
 
         /** Avisa sem mostrar o conteúdo, que pode aparecer na tela bloqueada. */
         fun notice(context: Context, note: Long?, why: String) {
+            Diary.add("Leitura não feita. $why")
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "Leituras marcadas", NotificationManager.IMPORTANCE_DEFAULT))
             val id = id(note)

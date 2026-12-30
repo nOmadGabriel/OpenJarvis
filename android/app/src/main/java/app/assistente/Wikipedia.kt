@@ -4,6 +4,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
@@ -15,6 +16,7 @@ object Wikipedia {
     private const val ARTICLES = 3
     private const val LONG = 7000
     private const val SHORT = 1500
+    private const val PATIENCE_MS = 3_500L
 
     /** O artigo principal vem com mais texto; os outros, só com a introdução. Sem rede, volta vazio. */
     fun search(topic: String): List<Article> = runCatching {
@@ -23,9 +25,14 @@ object Wikipedia {
         // As duas consultas vão ao mesmo tempo: o começo de todos e o texto inteiro do primeiro.
         val main = FutureTask { runCatching { parse(get("$query&gsrlimit=1&exlimit=1")) }.getOrNull()?.firstOrNull() }
         thread(name = "wikipedia") { main.run() }
-        val found = parse(get("$query&gsrlimit=$ARTICLES&exintro=1&exlimit=$ARTICLES"))
+        val began = System.nanoTime()
+        fun <T> FutureTask<T>.within(ms: Long) = runCatching { get(ms - (System.nanoTime() - began) / 1_000_000, TimeUnit.MILLISECONDS) }.getOrNull()
+        // Quem pergunta por voz não espera muito: sem a Wikipédia a tempo, a resposta sai com o que já houver.
+        val intros = FutureTask { runCatching { parse(get("$query&gsrlimit=$ARTICLES&exintro=1&exlimit=$ARTICLES")) }.getOrDefault(emptyList()) }
+        thread(name = "wikipedia-inicio") { intros.run() }
+        val found = intros.within(PATIENCE_MS) ?: main.within(PATIENCE_MS)?.let(::listOf).orEmpty()
         val first = found.firstOrNull() ?: return@runCatching found
-        val full = main.get()?.takeIf { it.title == first.title }?.text.orEmpty()
+        val full = main.within(PATIENCE_MS)?.takeIf { it.title == first.title }?.text.orEmpty()
         found.mapIndexed { i, article ->
             article.copy(text = if (i == 0) full.ifEmpty { article.text }.take(LONG) else article.text.take(SHORT))
         }

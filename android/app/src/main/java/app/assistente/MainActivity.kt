@@ -778,6 +778,9 @@ class MainActivity : Activity() {
     private fun timesCard(times: List<Recital>) = ui.paper(4).apply {
         addView(ui.heading("Leituras marcadas", 20f, ui.skin.ink))
         addView(ui.text("Lê em voz alta mesmo com a tela bloqueada e no silencioso. Usa o volume do alarme.", color = ui.skin.ink))
+        addView(
+            ui.toggle("Ler também no Não perturbe", "Em alguns celulares, o silencioso liga o Não perturbe junto", prefs.readInDisturb, ui.skin.ink) { prefs.readInDisturb = it },
+        )
         times.forEach { one ->
             addView(
                 ui.text("${one.title(Notes(this@MainActivity))}: ${one.repeats()}", 17f, 500, ui.skin.ink).apply {
@@ -1493,7 +1496,8 @@ class MainActivity : Activity() {
             "sem medição"
         } else {
             val used = prefs.batteryStart - VoiceService.batteryPercent(this)
-            String.format(Locale.forLanguageTag("pt-BR"), "%d%% em %.1f h (sem carregar)", used, hours)
+            if (used < 0) "o celular foi carregado; zere as medições para medir de novo"
+            else String.format(Locale.forLanguageTag("pt-BR"), "%d%% em %.1f h (sem carregar)", used, hours)
         }
         return listOfNotNull(
             "Bateria do celular usada: $battery",

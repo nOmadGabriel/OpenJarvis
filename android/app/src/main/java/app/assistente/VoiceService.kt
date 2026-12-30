@@ -302,7 +302,8 @@ class VoiceService : Service() {
     private fun understand(text: String): Command {
         val titles = runCatching { notes.all().map { it.title } }.getOrDefault(emptyList())
         val found = CommandParser.parse(text, titles = titles)
-        return if (found is Command.Unknown) NoteParser.looseErase(text)?.let { Command.Note(it) } ?: Ask.guess(text) else found
+        if (found !is Command.Unknown) return found
+        return (NoteParser.looseErase(text) ?: NoteParser.looseAdd(text))?.let { Command.Note(it) } ?: Ask.guess(text)
     }
 
     private fun answer(text: String?, error: Int) {
@@ -433,7 +434,7 @@ class VoiceService : Service() {
         fun spent() = "${SystemClock.elapsedRealtime() - asked} ms"
         thread(name = "pesquisa") {
             val result = runCatching {
-                Research(key, prefs).ask(conversation, LocalDate.now()) { text ->
+                Research(key, prefs).ask(conversation, LocalDate.now(), { step -> main.post { if (started && turn == current) Diary.add("${spent()}: $step") } }) { text ->
                     main.post {
                         if (!started || turn != current) return@post
                         if (!live.started) Diary.add("Primeira frase da pesquisa em ${spent()}")
@@ -505,10 +506,11 @@ class VoiceService : Service() {
 
     private fun continueResearch(conversation: List<Research.Message>, text: String?) {
         if (text == null || CommandParser.endsConversation(text)) return finishTurn()
-        val command = CommandParser.parse(text)
-        if (command is Command.Unknown && Ask.guess(text) is Command.Unknown) return say(CANNOT, Status.Scene.TALK)
+        val command = understand(text)
+        // Aqui "sim", "quero" ou uma palavra solta respondem à pergunta que ele acabou de fazer.
+        if (command is Command.Unknown && Ask.refuses(text)) return say(CANNOT, Status.Scene.TALK)
         when (command) {
-            is Command.Search, is Command.Unknown -> {
+            is Command.Search, is Command.Unknown, is Command.Doubt, Command.Topic, Command.Greeting -> {
                 Status.update { copy(heard = text) }
                 // A tela pode ter sido bloqueada no meio da conversa.
                 if (locked() && !prefs.answerLocked) return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
@@ -598,7 +600,8 @@ class VoiceService : Service() {
 
     private fun write(order: NoteOrder.Write, asked: String) {
         val title = order.note
-        val old = title?.let { notes.titled(it) }.orEmpty()
+        val old = if (title == NoteParser.RECENT) listOfNotNull(notes.all().firstOrNull { it.list }) else title?.let { notes.titled(it) }.orEmpty()
+        if (title == NoteParser.RECENT && old.isEmpty()) return say("Você ainda não tem listas. Para começar uma, diga: crie uma lista.", Status.Scene.TALK)
         val list = order.list || title != null && Note.isList(title)
         // "Crie uma lista de compras" não mexe em uma nota de texto com o mesmo título.
         val same = old.filter { Notes.key(it.title) == Notes.key(title!!) && (!order.new || it.list == list) }
@@ -1153,13 +1156,15 @@ class VoiceService : Service() {
         // O Spotify só começa com a tela dele à vista: já pede a digital enquanto fala, para não perder tempo.
         val unlock = locked() && music.spotifyVersion() != null && ClockControl.canOpenApps(this)
         if (unlock) LockActivity.show(this, unlock = true)
+        spotify.prepare(order, otherSongs())
         say(if (unlock) "Desbloqueie e eu toco $name." else "Procurando $name.", Status.Scene.TALK) { search(order) }
     }
 
+    private fun otherSongs() = transcriber.others.mapNotNull { CommandParser.parse(it) as? Command.Play }
+
     private fun search(order: Command.Play) {
         audio.abandonAudioFocusRequest(focus)
-        val others = transcriber.others.mapNotNull { CommandParser.parse(it) as? Command.Play }
-        spotify.play(order, others) { result ->
+        spotify.play(order, otherSongs()) { result ->
             Status.update { copy(music = spotify.report) }
             Diary.detail(spotify.report)
             if (!started) return@play

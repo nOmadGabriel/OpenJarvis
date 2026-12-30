@@ -67,6 +67,12 @@ object Ask {
     /** Falta dizer o assunto. */
     fun needsTopic(body: String) = alone.matches(body) && !aboutOnly.matches(body)
 
+    /** Não deve ir para a internet, nem no meio de uma conversa. */
+    fun refuses(spoken: String): Boolean {
+        val said = AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim()
+        return isPrivate(said) || CommandParser.isPersonal(said) || action.matches(said)
+    }
+
     /** Para uma frase que não é comando nenhum: pesquisar, perguntar se é para pesquisar ou admitir que não sabe. */
     fun guess(spoken: String): Command {
         val said = AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim()
@@ -74,7 +80,7 @@ object Ask {
         return when {
             CommandParser.endsConversation(spoken) -> Command.Cancel
             greeting.matches(said) -> Command.Greeting
-            private.containsMatchIn(said) || CommandParser.isPersonal(said) || action.matches(said) -> Command.Unknown(text)
+            refuses(spoken) -> Command.Unknown(text)
             else -> when (said.split(' ').count { it.isNotEmpty() && it !in small }) {
                 0 -> Command.Unknown(text)
                 // Uma palavra solta pode ser um engano da escuta.

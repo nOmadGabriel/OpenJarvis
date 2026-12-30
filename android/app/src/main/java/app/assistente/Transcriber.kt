@@ -59,6 +59,10 @@ class Transcriber(private val context: Context) {
         var spoke = false
         var partial: String? = null
         var changedAt = 0L
+        val began = SystemClock.elapsedRealtime()
+        var readyIn = -1L
+        var spokeIn = -1L
+        var peak = -99f
         fun finish(heard: String?, code: Int) {
             if (finished) return
             finished = true
@@ -70,6 +74,7 @@ class Transcriber(private val context: Context) {
             waited = if (partial == null) 0 else SystemClock.elapsedRealtime() - changedAt
             val result = if (error != 0) "código $error" else if (text == null) "vazio" else "ok"
             report += (if (report.isEmpty()) "" else "; ") + "${way.label}: $result" + if (spoke) ", ouviu voz" else ", não ouviu voz"
+            report += ", pronto em $readyIn ms, voz em $spokeIn ms, volume ${peak.toInt()}" + if (partial == null) ", nenhuma palavra no caminho" else ""
             val quiet = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == 0
             if (text != null) {
                 misses = 0
@@ -98,11 +103,15 @@ class Transcriber(private val context: Context) {
             }
 
             override fun onError(error: Int) = finish(null, error)
-            override fun onReadyForSpeech(params: Bundle?) = Unit
+            override fun onReadyForSpeech(params: Bundle?) {
+                readyIn = SystemClock.elapsedRealtime() - began
+            }
             override fun onBeginningOfSpeech() {
                 spoke = true
+                spokeIn = SystemClock.elapsedRealtime() - began
             }
             override fun onRmsChanged(rmsdB: Float) {
+                peak = maxOf(peak, rmsdB)
                 Status.voice = ((rmsdB + 2) / 12).coerceIn(0f, 1f)
             }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
