@@ -201,6 +201,7 @@ object Diary {
             is NoteOrder.Erase -> "apagar" + has("título", order.note) + has("texto", order.text) + has("linha", order.line) + (if (order.clear) ", todo o texto" else "") + if (order.all) ", todas" else ""
             NoteOrder.Titles -> "títulos"
             NoteOrder.WhenRead -> "leituras marcadas"
+            is NoteOrder.Edit -> "pôr e tirar itens"
             NoteOrder.Unclear -> "sem dizer o que fazer"
         }
         is Command.Schedule -> "Marcar compromisso" + command.draft.run { has("título", title) + has("dia", date) + has("hora", time) + has("repetição", repeat) }

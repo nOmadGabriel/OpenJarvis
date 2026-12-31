@@ -358,4 +358,35 @@ class NotesTest {
         listOf("e leite da lista mercado", "café na lista de compras", "leite da lista de mercado").forEach { assertTrue(it, NoteParser.mentions(it, titles)) }
         listOf("quem está na lista de presidentes", "me explica o mercado financeiro", "o que é uma lista").forEach { assertFalse(it, NoteParser.mentions(it, titles)) }
     }
+
+    @Test
+    fun `adicionar e remover no mesmo pedido`() {
+        val now = java.time.LocalDateTime.of(2026, 12, 31, 10, 0)
+        fun parse(said: String) = NoteParser.parse(said, now, listOf("Mercado", "Lista de compras", "Ideias"))
+        fun add(text: String) = NoteParser.Step(false, text)
+        fun drop(text: String) = NoteParser.Step(true, text)
+        mapOf(
+            "na lista mercado adicione uva maçã pera a manga e remova o leite" to NoteOrder.Edit("lista mercado", listOf(add("uva maçã pera a manga"), drop("o leite"))),
+            "apague na lista mercado leite ovos e adicione café sal apague isso" to NoteOrder.Edit("lista mercado", listOf(drop("leite ovos"), add("café sal"), drop("isso"))),
+            "remova o leite e adicione café na lista de compras" to NoteOrder.Edit("lista compras", listOf(drop("o leite"), add("café"))),
+            "adicione café e remova o leite" to NoteOrder.Edit(NoteParser.RECENT, listOf(add("café"), drop("o leite"))),
+            "quero adicionar café e remover o leite na lista mercado" to NoteOrder.Edit("lista mercado", listOf(add("café"), drop("o leite"))),
+            "adicione café e tire o leite" to NoteOrder.Edit(NoteParser.RECENT, listOf(add("café"), drop("o leite"))),
+            "na lista feira adicione café e remova o leite" to NoteOrder.Edit("lista feira", listOf(add("café"), drop("o leite"))),
+            "na lista mercado remova" to NoteOrder.Edit("lista mercado", listOf(drop(""))),
+        ).forEach { (said, order) -> assertEquals(said, order, parse(said)) }
+        // Um pedido só continua como antes, com a confirmação para apagar.
+        assertTrue(parse("apague leite e ovos da lista mercado") is NoteOrder.Erase)
+        assertTrue(parse("na lista mercado adicione leite") is NoteOrder.Write)
+        assertTrue(parse("adicione lavar a louça e tirar o lixo na lista mercado") is NoteOrder.Write)
+        assertTrue(NoteParser.mentions("na lista mercado faz favor", listOf("Mercado")))
+    }
+
+    @Test
+    fun `no ditado o verbo incerto so vale para item que existe`() {
+        val note = Note(1, "Casa", "Lixo\nLouça", 0, list = true)
+        assertTrue(NoteParser.dictated(note, "tira a louça", emptyList()).single().drop)
+        assertFalse(NoteParser.dictated(note, "tirar foto do gato", emptyList()).single().drop)
+        assertEquals(listOf(NoteParser.Step(true, "a louça")), NoteParser.dictated(note, "na lista casa remova a louça", listOf("Casa")))
+    }
 }

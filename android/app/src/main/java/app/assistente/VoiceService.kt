@@ -375,7 +375,7 @@ class VoiceService : Service() {
             Command.Time -> say("São ${now("H:mm")}.")
             Command.Date -> say("Hoje é ${now("EEEE, d 'de' MMMM")}.")
             Command.Name -> say("Meu nome é ${prefs.name}.")
-            Command.Cancel -> finishTurn()
+            Command.Cancel -> goodbye(text)
             is Command.ReadDay -> {
                 val list = withAgenda {
                     Agenda.describe(agenda.day(command.date), command.date, LocalDateTime.now(), command.whole)
@@ -407,7 +407,7 @@ class VoiceService : Service() {
         Command.Cancel -> true
         is Command.Schedule -> prefs.scheduleLocked
         is Command.Clock -> prefs.clockLocked &&
-            (command.order !is ClockOrder.StopAlarm && command.order != ClockOrder.StopTimer || clock.ringing())
+            (command.order !is ClockOrder.StopAlarm && command.order != ClockOrder.StopTimer || clock.ringing()) && command.order !is ClockOrder.ChangeAlarm
         is Command.OpenApp, is Command.Reschedule -> false
         is Command.ReadDay, Command.NextAppointment -> prefs.readAgendaLocked
         is Command.Note -> allowedLocked(command.order)
@@ -415,7 +415,7 @@ class VoiceService : Service() {
     }
 
     private fun allowedLocked(order: NoteOrder) = when (order) {
-        is NoteOrder.Write -> prefs.writeNotesLocked
+        is NoteOrder.Write, is NoteOrder.Edit -> prefs.writeNotesLocked
         NoteOrder.Unclear -> true
         is NoteOrder.Read -> prefs.readNotesLocked && !order.open
         // Marcar uma leitura vale como autorizar a voz alta, então também pede o desbloqueio.
@@ -446,7 +446,7 @@ class VoiceService : Service() {
     }
 
     private fun offerResearch(said: String) = say("Entendi: ${said.trimEnd('.', '?')}. Quer que eu pesquise isso?", Status.Scene.TALK) {
-        hear { text, _ ->
+        hear(CommandParser::answers) { text, _ ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             when {
                 locked() && !prefs.answerLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
@@ -540,8 +540,15 @@ class VoiceService : Service() {
         }
     }
 
+    private fun goodbye(text: String) {
+        if (!CommandParser.thanks(text)) return finishTurn()
+        Status.update { copy(stage = Status.Stage.REPLYING, heard = text) }
+        say("De nada.", Status.Scene.TALK)
+    }
+
     private fun continueResearch(conversation: List<Research.Message>, text: String?) {
-        if (text == null || CommandParser.endsConversation(text)) return finishTurn()
+        if (text == null) return finishTurn()
+        if (CommandParser.endsConversation(text)) return goodbye(text)
         val command = understand(text)
         // Aqui "sim", "quero" ou uma palavra solta respondem à pergunta que ele acabou de fazer.
         if (command is Command.Unknown && Ask.refuses(text)) return say(CANNOT, Status.Scene.TALK)
@@ -570,6 +577,7 @@ class VoiceService : Service() {
         runCatching {
             when (order) {
                 is NoteOrder.Write -> write(order, asked)
+                is NoteOrder.Edit -> edit(order, asked)
                 is NoteOrder.Read -> read(order, asked)
                 NoteOrder.Titles -> {
                     val all = notes.all()
@@ -661,13 +669,7 @@ class VoiceService : Service() {
         val name = note?.title ?: title.orEmpty()
         val steps = if (note?.list ?: list) NoteParser.steps(text) else emptyList()
         if (steps.any { it.drop }) {
-            val done = NoteEdit.apply(note ?: Note(0, name, "", 0, list = true), steps, locked = locked())
-            val saved = if (note != null) notes.put(note.title, done.body, note.id) else notes.put(name, done.body, list = true)
-            if (order.new) showNote(saved)
-            remember(asked, "Anotou e corrigiu")
-            val put = saved.lines.takeLast(done.recent)
-            val what = if (put.isEmpty()) "" else "Anotei na ${saved.called}: ${put.joinToString(", ").trimEnd('.')}. "
-            return say(what + done.copy(added = 0, left = null).tell(), Status.Scene.TALK)
+            return correct(note, name, steps, asked, show = order.new)
         }
         val lines = if (note?.list ?: list) NoteParser.items(text) else listOf(text)
         val saved = if (note != null) notes.append(note, lines) else notes.put(name, lines.joinToString("\n"), list = list)
@@ -676,6 +678,38 @@ class VoiceService : Service() {
         Status.update { copy(board = listOf(saved.title.ifEmpty { "Anotado" }) + lines.take(2)) }
         val where = if (saved.title.isEmpty()) "" else if (note == null) " em uma ${if (list) "lista" else "nota"} nova, ${saved.title}" else " na ${saved.called}"
         say("Anotei$where: ${lines.joinToString(", ").trimEnd('.')}.", Status.Scene.BOARD)
+    }
+
+    /** Faz os passos na lista [note], ou em uma nova com o título [name], e conta como ela ficou. */
+    private fun correct(note: Note?, name: String, steps: List<NoteParser.Step>, asked: String, show: Boolean = false) {
+        val done = NoteEdit.apply(note ?: Note(0, name, "", 0, list = true), steps, locked = locked())
+        val saved = if (note != null) notes.put(note.title, done.body, note.id) else notes.put(name, done.body, list = true)
+        if (show) showNote(saved)
+        remember(asked, "Anotou e corrigiu")
+        val put = saved.lines.takeLast(done.recent)
+        val what = if (put.isEmpty()) "" else "Anotei na ${saved.called}: ${put.joinToString(", ").trimEnd('.')}. "
+        say(what + done.copy(added = 0, left = null).tell(), Status.Scene.TALK)
+    }
+
+    private fun edit(order: NoteOrder.Edit, asked: String) {
+        val found = if (order.note == NoteParser.RECENT) notes.all().filter { it.list }.take(1) else notes.titled(order.note)
+        val note = found.singleOrNull() ?: return say(
+            if (found.isEmpty() && order.note != NoteParser.RECENT) "Não encontrei a ${order.note}." else if (found.isEmpty()) "Você ainda não tem listas. Para começar uma, diga: crie uma lista." else "Encontrei ${found.size} listas parecidas. Peça de novo, dizendo o título inteiro.",
+            Status.Scene.TALK,
+        )
+        if (order.steps.any { !it.drop || it.text.isNotEmpty() }) return correct(note, note.title, order.steps, asked)
+        if (locked()) return say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+        say("O que devo remover da ${note.called}?", Status.Scene.TALK) {
+            hear { text, _ ->
+                Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                val steps = text?.let(NoteParser::steps).orEmpty()
+                when {
+                    locked() -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                    text == null || NoteParser.endsDictation(text) || NoteParser.refuses(text) -> say("Tudo bem, não apaguei.", Status.Scene.TALK)
+                    else -> runCatching { correct(note, note.title, if (steps.any { it.drop }) steps else listOf(NoteParser.Step(true, text)), asked) }.onFailure(::notesFailed)
+                }
+            }
+        }
     }
 
     /** Mostra na tela a nota que está sendo escrita, se o celular estiver desbloqueado. */
@@ -717,14 +751,16 @@ class VoiceService : Service() {
      * Com [fresh], a nota nasceu neste ditado.
      */
     private fun dictate(
-        title: String, note: Note?, prompt: String, list: Boolean, count: Int = 0, silent: Boolean = false, before: Note? = null, fresh: Boolean = false, recent: Int = 0,
+        title: String, note: Note?, prompt: String, list: Boolean, count: Int = 0, silent: Boolean = false, before: Note? = null, fresh: Boolean = false, recent: Int = 0, dropping: Boolean = false,
     ): Unit = say(prompt, Status.Scene.TALK) {
         hear(NoteParser::surelyEnds, dictation = true) { text, error ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             Notes.dictating = note?.id
+            val steps = if (!list || text == null) emptyList() else NoteParser.dictated(note?.let { notes.get(it.id) }, text, notes.all().map { it.title })
+                .let { all -> if (dropping && all.none { it.drop }) listOf(NoteParser.Step(true, text)) else all }
             when {
                 locked() && !prefs.writeNotesLocked -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
-                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", list, count, silent = true, before, fresh, recent)
+                text == null && !silent -> dictate(title, note, "${Transcriber.explain(error)} Pode repetir.", list, count, silent = true, before, fresh, recent, dropping)
                 text != null && count > 0 && note != null && NoteParser.undoes(text) -> runCatching {
                     if (before == null) return@runCatching dictate(title, note, "Só consigo apagar ${if (list) "o último item" else "a última frase"}. O que mais?", list, count, fresh = fresh, recent = recent)
                     val now = notes.get(note.id) ?: note
@@ -744,9 +780,12 @@ class VoiceService : Service() {
                         Status.Scene.TALK,
                     )
                 }.onFailure(::notesFailed)
-                list && NoteParser.steps(text).any { it.drop } -> runCatching {
+                dropping && NoteParser.refuses(text) -> dictate(title, note, "Tudo bem. O que mais?", list, count, before = before, fresh = fresh, recent = recent)
+                // Só "remova": pergunta o quê, e a próxima fala é o que sai.
+                steps == listOf(NoteParser.Step(true, "")) -> dictate(title, note, "O que devo remover?", list, count, before = before, fresh = fresh, recent = recent, dropping = true)
+                steps.any { it.drop } -> runCatching {
                     val now = note?.let { checkNotNull(notes.get(it.id)) { "a nota sumiu" } }
-                    val done = NoteEdit.apply(now ?: Note(0, title, "", 0, list = true), NoteParser.steps(text), recent, locked())
+                    val done = NoteEdit.apply(now ?: Note(0, title, "", 0, list = true), steps, recent, locked())
                     val saved = if (now != null) notes.put(now.title, done.body, now.id) else notes.put(title, done.body, list = true).also(::showNote)
                     val changed = done.added > 0 || done.gone.isNotEmpty()
                     val last = if (changed) now ?: saved.copy(body = "") else before
@@ -922,7 +961,7 @@ class VoiceService : Service() {
     }
 
     private fun confirmErase(question: String, asked: String, did: String, again: Boolean = false, act: () -> Unit): Unit = say(question, Status.Scene.TALK) {
-        hear { text, _ ->
+        hear(CommandParser::answers) { text, _ ->
             Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
             when {
                 locked() -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
@@ -1035,6 +1074,7 @@ class VoiceService : Service() {
                 say("O próximo alarme é ${ClockTalk.moment(next, LocalDateTime.now())}.")
             }
             is ClockOrder.StopAlarm -> stopAlarm(order.time)
+            is ClockOrder.ChangeAlarm -> changeAlarm(order)
             ClockOrder.StopTimer -> {
                 if (clock.ringing()) return silence(clock::silenceTimer)
                 if (openable()) say("Abri o relógio para você cancelar o timer.", Status.Scene.TALK) { clock.showTimers(); finishTurn() }
@@ -1112,6 +1152,46 @@ class VoiceService : Service() {
         if (!same || !clock.dismiss(next)) return pickAlarm()
         val moment = ClockTalk.moment(next, LocalDateTime.now())
         await({ clock.next() != next }) { gone -> if (gone) say("Certo, o alarme de $moment não vai tocar.") else pickAlarm() }
+    }
+
+    /** O Android não deixa editar um alarme: marca o novo e depois cancela o antigo, para nunca ficar sem nenhum. */
+    private fun changeAlarm(order: ClockOrder.ChangeAlarm, asked: Int = 0) {
+        val now = LocalDateTime.now()
+        val next = clock.next()
+        // "Das 7" pode ser das 19. Só o próximo a tocar pode ser cancelado daqui.
+        val same = next != null && (order.old == null || order.old == next.toLocalTime() || order.old.plusHours(12) == next.toLocalTime())
+        val new = (if (same) next!!.toLocalTime() else order.old)?.let(order::near) ?: order.new
+        val first = new.first(now)
+        if (first == null) {
+            if (asked > 1) return say("Não entendi a hora, então não mudei.", Status.Scene.TALK)
+            return say(if (asked == 0) "Para que horas?" else "Não entendi. Para que horas?", Status.Scene.TALK) {
+                hear { text, _ ->
+                    Status.update { copy(stage = Status.Stage.REPLYING, heard = text ?: heard) }
+                    when {
+                        locked() -> say("Desbloqueie o celular para isso.", Status.Scene.TALK)
+                        text != null && (AppointmentParser.confirmation(text) == false || CommandParser.endsConversation(text)) -> say("Tudo bem, não mudei.", Status.Scene.TALK)
+                        else -> changeAlarm(if (text == null) order else order.copy(new = ClockParser.complete(order.new, text, LocalDateTime.now()), loose = ClockParser.loose(text, LocalDateTime.now())), asked + 1)
+                    }
+                }
+            }
+        }
+        // Sem nada para mudar, "ajuste o alarme para as 7" é marcar um.
+        if (next == null || new.date != null && new.date != first.toLocalDate()) return alarm(new)
+        if (!openable()) return
+        if (next == first) return say("O próximo alarme já é ${ClockTalk.moment(first, now)}.", Status.Scene.TALK)
+        if (!clock.set(new)) return say("Não consegui falar com o relógio deste celular.", Status.Scene.TALK)
+        val moment = ClockTalk.moment(first, now)
+        fun pick() = say("Marquei o novo para $moment. Abri o relógio para você desligar o antigo.", Status.Scene.TALK) {
+            clock.showAlarms()
+            finishTurn()
+        }
+        main.postDelayed({
+            if (!same || !clock.dismiss(next)) return@postDelayed pick()
+            // Se o novo toca antes, não dá para saber se o antigo saiu.
+            await({ clock.next().let { it != null && it != next && it <= first } && first > next }) { sure ->
+                if (sure) say("Alarme mudado para $moment. O de ${ClockTalk.moment(next, now)} não vai tocar.", Status.Scene.TALK) else pick()
+            }
+        }, 800)
     }
 
     private fun pickAlarm() = say("Abri o relógio para você escolher o alarme.", Status.Scene.TALK) {

@@ -41,6 +41,18 @@ sealed interface ClockOrder {
     /** Pode ser o alarme que está tocando ou um marcado; quem atende descobre. */
     data class StopAlarm(val time: LocalTime? = null) : ClockOrder
     data object StopTimer : ClockOrder
+
+    /** Sem [old], vale o próximo que vai tocar. Com [loose], a pessoa não disse se é de manhã ou à noite. */
+    data class ChangeAlarm(val old: LocalTime?, val new: Alarm, val loose: Boolean = false) : ClockOrder {
+        /** "Mude o das 7 para as 8" é a mesma parte do dia: escolhe a hora mais perto de [from]. */
+        fun near(from: LocalTime): Alarm {
+            val time = new.time ?: return new
+            fun gap(at: LocalTime) = Math.floorMod(at.toSecondOfDay() - from.toSecondOfDay(), DAY).let { minOf(it, DAY - it) }
+            return if (loose && gap(time.plusHours(12)) < gap(time)) new.copy(time = time.plusHours(12), date = null) else new
+        }
+
+        private companion object { const val DAY = 86_400 }
+    }
     data object Snooze : ClockOrder
 }
 
@@ -65,6 +77,10 @@ object ClockParser {
         "$PLEASE(?:(?:voce )?(?:pode |quero )?)?(?:cancel|desativ|apag|exclu|remov|tir|delet|desmarc|deslig|desligu|par|interromp|silenci)\\w* " +
             "(?:(?:o|a|os|esse|este|meu|proximo|de tocar) )*($ALARM|$TIMER)\\b",
     )
+    private val change = Regex(
+        "$PLEASE(?:(?:voce )?(?:pode |quero |queria |preciso )?)?(?:mud|alter|troc|troq|pass|adi[ae]|atras|edit|ajust|remarc|remarq|reagend)\\w* (?:(?:o|a|os|esse|este|meu|proximo|horario|hora|do|de) )*$ALARM\\b",
+    )
+    private val toNew = Regex("(?:^| )(?:para|pra|pro)(?= )")
     private val snooze = Regex("$PLEASE(?:(?:ativa |coloca |aperta |poe )?(?:a |na |em )?(?:modo )?soneca|(?:adi[ae]r?|posterg\\w+) (?:o |esse )?$ALARM)$")
     private val next = Regex(
         "$PLEASE(?:(?:qual|quais|quando)(?: e| sao| esta| estao| toca)? |(?:a |para |pra )?que horas? (?:e|esta|toca|vai tocar) " +
@@ -107,6 +123,16 @@ object ClockParser {
         val text = AppointmentParser.Text(spoken)
         if (snooze.containsMatchIn(text.folded)) return ClockOrder.Snooze
         if (next.containsMatchIn(text.folded)) return ClockOrder.NextAlarm
+        if (text.find(change) != null) {
+            text.take(change)
+            // "Das 7 para as 8": o horário novo vem depois do "para".
+            val at = toNew.find(text.folded)?.range
+            val before = AppointmentParser.Text(if (at == null) "" else text.original.substring(0, at.first))
+            val after = if (at == null) text.original else text.original.substring(at.last + 1)
+            return ClockOrder.ChangeAlarm(
+                alarm(before, now, false, answer = true).time, alarm(AppointmentParser.Text(after), now, false, answer = true), loose(after, now),
+            )
+        }
         text.take(stop)?.let { (what) ->
             return if (Regex(ALARM).matches(what)) ClockOrder.StopAlarm(alarm(text, now, false).time) else ClockOrder.StopTimer
         }
@@ -117,6 +143,14 @@ object ClockParser {
         if (text.take(alarm) != null) return alarm(text, now, false).let { it.copy(label = label(text)) }
         if (text.take(wake) != null) return alarm(text, now, true)
         return null
+    }
+
+    /** "Às 8" muda conforme a hora em que se pergunta; "às 20" e "8 da noite", não. */
+    fun loose(spoken: String, now: LocalDateTime): Boolean {
+        val text = AppointmentParser.Text(spoken)
+        if (text.find(later) != null || AppointmentParser.date(AppointmentParser.Text(spoken), now) != null) return false
+        fun at(hour: Int) = alarm(AppointmentParser.Text(spoken), now.toLocalDate().atTime(hour, 0, 30), false, answer = true).time
+        return listOf(0, 12).map(::at).distinct().size > 1
     }
 
     /** Só o horário e os dias, tirados de [text]: serve para outros pedidos com hora marcada. */

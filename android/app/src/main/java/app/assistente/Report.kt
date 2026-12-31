@@ -16,12 +16,12 @@ object Script {
     class Result(val ok: Boolean, val at: Long, val comment: String)
 
     val tests = listOf(
-        Test("ditado", "Corrigir durante o ditado", "Peça para adicionar itens. Enquanto dita, diga: remova, e um item que acabou de falar. Ele deve sair na hora."),
-        Test("mesma", "Corrigir na mesma frase", "Sem parar de falar, diga: na lista, o nome dela, adicione leite e ovos, remova o leite. Só ovos deve ficar."),
+        Test("mesma", "Adicionar e remover juntos", "Diga: na lista, o nome dela, adicione leite e ovos e remova, um item que já estava nela."),
+        Test("remova", "Só “remova”", "Durante o ditado de uma lista, diga só: remova. Ele deve perguntar o quê. Diga o item e ele deve sair."),
         Test("volta", "Desfazer", "Durante o ditado, depois de remover um item, diga: apague isso. O item deve voltar."),
-        Test("cantor", "Pedir um cantor", "Diga: toque o cantor, e o nome de um que tenha nome de música também. Deve tocar uma música do cantor."),
-        Test("escuta", "Resposta mais rápida", "Faça vários pedidos curtos, como: que horas são. Ele deve entender certo e responder logo que você para de falar."),
-        Test("rapida", "Pesquisa mais rápida", "Diga: me explique sobre, e um assunto. Quando ele oferecer mais, diga: sim. As duas respostas devem demorar menos."),
+        Test("fim", "Encerrar a conversa", "Peça uma pesquisa e, quando ele oferecer mais, diga: entendi, obrigado. Ele deve parar por aí."),
+        Test("alarme", "Mudar um alarme", "Com um alarme marcado, diga: mude o alarme das, a hora dele, para, a hora nova."),
+        Test("musica", "Música certa", "Peça uma música que você nunca tocou, com o nome do cantor. Se tocar outra, ele deve parar e abrir a busca."),
     )
 
     private fun store(context: Context) = context.getSharedPreferences("roteiro", Context.MODE_PRIVATE)

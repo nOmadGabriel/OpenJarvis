@@ -51,6 +51,8 @@ object Ask {
             "|ativ(?:a|e|ar)|desativ(?:a|e|ar)|conect(?:a|e|ar)|cham(?:a|e|ar) (?:a|o|um|uma)|fech(?:a|e|ar)|confirm(?:a|e|ar)|marc(?:a|ar) (?!d)|marque|desmar\\w+|remar\\w+|cancel(?:a|e|ar)" +
             "|adi(?:a|e|ar)|lembr(?:a|e|ar) (?:de|que)|escrev(?:a|e|er) (?:um |uma |o |a )?(?:mensagem|email|e mail|recado|zap|whatsapp)|reinici(?:a|e|ar)|bloquei(?:a|e|ar)|desbloquei(?:a|e|ar)) .+",
     )
+    /** Mudar algo do celular que nenhum comando entendeu. */
+    private val change = Regex("$EASY(?:(?:mud|alter|edit|ajust|adiant|atras|reagend)(?:a|e|ar)|troc(?:a|ar)|troque) (?:\\w+ )*?(?:alarmes?|despertador|timer|temporizador|notas?|listas?|agenda|compromissos?|volume)\\b.*")
     private val greeting = Regex("(?:(?:oi|ola|opa|e ai|bom dia|boa tarde|boa noite|tudo (?:bem|bom)|como (?:vai|esta)(?: voce)?|jarvis) ?)+")
     private val small = setOf(
         "o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das", "e", "em", "no", "na", "nos", "nas", "que", "para", "pra", "por", "com", "sobre", "me", "mim", "eu", "voce", "se",
@@ -70,7 +72,7 @@ object Ask {
     /** Não deve ir para a internet, nem no meio de uma conversa. */
     fun refuses(spoken: String): Boolean {
         val said = AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim()
-        return isPrivate(said) || CommandParser.isPersonal(said) || action.matches(said)
+        return isPrivate(said) || CommandParser.isPersonal(said) || action.matches(said) || change.matches(said)
     }
 
     /** Para uma frase que não é comando nenhum: pesquisar, perguntar se é para pesquisar ou admitir que não sabe. */

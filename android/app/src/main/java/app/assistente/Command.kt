@@ -110,8 +110,10 @@ object CommandParser {
             "|(?:meu|minha|meus|minhas) (?:consultas?|reuni\\w+|dentista|medic[oa]|exames?|voos?|senhas?|contas?))\\b",
     )
     private val enough = Regex(
-        "(?:agora )?(?:nao|chega|pare|parar|para|cancela|deixa|esquece|obrigad[oa]|valeu|ta bom|esta bom|so isso|tchau)" +
-            "(?: (?:nao|quero|precisa|obrigad[oa]|valeu|pra la|para la|jarvis|por favor|agora|isso|ja|e))*",
+        "(?:(?:agora|ok|ah|certo|beleza|legal|otimo|show|perfeito|muito|muitissimo|ja|entao|e|era|bom|bem|jarvis) )*" +
+            "(?:nao|chega|pare|parar|para|cancela|deixa|esquece|obrigad[oa]|valeu|ta bom|esta bom|so isso|tchau|entendi|entendido|compreendi|isso e tudo|por (?:hoje|enquanto) e so" +
+            "|ate (?:logo|mais)|(?:pode )?(?:encerr|finaliz)(?:a|e|ar)(?: (?:a )?(?:conversa|pesquisa))?|pode parar|fim)" +
+            "(?: (?:nao|quero|precisa|obrigad[oa]|valeu|pra la|para la|jarvis|por favor|agora|isso|ja|e|muito|pela|ajuda|tudo|so|tchau))*",
     )
 
     /** Pedidos curtos que quase nunca continuam: dá para atender sem esperar o silêncio. */
@@ -130,6 +132,15 @@ object CommandParser {
     }
 
     fun isPersonal(body: String) = personal.containsMatchIn(body)
+
+    private val thanks = Regex("\\b(?:obrigad[oa]|valeu)\\b")
+
+    fun thanks(spoken: String) = endsConversation(spoken) && thanks.containsMatchIn(AppointmentParser.fold(spoken))
+
+    private val answer = Regex("(?:sim|nao|pode|pode sim|sim pode|pode apagar)")
+
+    /** A resposta curta a uma pergunta de sim ou não, que não precisa esperar o silêncio. */
+    fun answers(spoken: String) = answer.matches(AppointmentParser.fold(spoken).replace(Regex("[^a-z0-9]+"), " ").trim())
 
     /** Encerra a conversa sobre uma pesquisa, sem confundir com "não entendi, explique melhor". */
     fun endsConversation(spoken: String) =

@@ -139,4 +139,20 @@ class ClockTest {
             "maps" to "Google Maps", "Mercado Livre" to "Mercado Livre", "i food" to "iFood", "relogio" to "Relógio", "o uber" to "Uber", "Netflix" to null, "porta" to null,
         ).forEach { (said, label) -> assertEquals(said, label, Apps.best(said, labels)) }
     }
+
+    @Test
+    fun `muda um alarme`() {
+        val now = LocalDateTime.of(2026, 12, 31, 13, 35)
+        fun change(said: String) = (ClockParser.parse(said, now) as ClockOrder.ChangeAlarm).let { it.old to it.new.time }
+        assertEquals(LocalTime.of(14, 0) to LocalTime.of(15, 0), change("mudar o alarme de 14 para 15 horas"))
+        assertEquals(LocalTime.of(14, 0) to LocalTime.of(15, 30), change("mude o alarme das 14 horas para as 15 e meia"))
+        assertEquals(null to LocalTime.of(18, 0), change("altera o alarme para as 18 horas"))
+        assertEquals(null to null, change("muda o meu alarme"))
+        fun near(said: String, from: Int) = (ClockParser.parse(said, now) as ClockOrder.ChangeAlarm).near(LocalTime.of(from, 0)).time
+        assertEquals(LocalTime.of(8, 0), near("mude o alarme das 7 para as 8", 7))
+        assertEquals(LocalTime.of(20, 0), near("mude o alarme das 7 para as 8 da noite", 7))
+        assertEquals(LocalTime.of(15, 0), near("adiar o alarme para as 3", 14))
+        assertEquals(LocalTime.of(20, 0), near("mude o alarme para as 20 horas", 7))
+        assertTrue(ClockParser.parse("adicione um alarme às 9 da manhã", now) is ClockOrder.Alarm)
+    }
 }

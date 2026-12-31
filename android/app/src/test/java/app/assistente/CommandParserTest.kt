@@ -155,4 +155,19 @@ class CommandParserTest {
         check(Command.Play("Evidências", song = "Evidências"), "busque no Spotify a música Evidências")
         check(Command.Play("Tempo Perdido"), "procura Tempo Perdido no Spotify")
     }
+
+    @Test
+    fun `sabe quando a conversa acabou`() {
+        listOf("entendi", "entendi obrigado", "Ok, obrigado", "muito obrigada", "tá bom, valeu", "era só isso", "não, obrigado", "pode encerrar", "já entendi", "obrigado pela ajuda")
+            .forEach { assertTrue(it, CommandParser.endsConversation(it)) }
+        listOf("não entendi", "sim", "ok", "certo", "entendi mas e em Marte", "isso", "beleza", "não entendi, explique melhor").forEach { assertFalse(it, CommandParser.endsConversation(it)) }
+        assertTrue(CommandParser.thanks("entendi obrigado"))
+        assertFalse(CommandParser.thanks("entendi"))
+    }
+
+    @Test
+    fun `mudar coisas do celular nao vai para a internet`() {
+        listOf("mude o som do alarme", "mudar o nome da lista mercado", "alterar o volume do vizinho").forEach { assertTrue(it, Ask.refuses(it)) }
+        listOf("o que mudou na constituição", "me explique a mudança do clima").forEach { assertFalse(it, Ask.refuses(it)) }
+    }
 }

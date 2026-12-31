@@ -200,6 +200,9 @@ sealed interface NoteOrder {
     data class StopReading(val note: String? = null, val time: LocalTime? = null) : NoteOrder
     data object WhenRead : NoteOrder
 
+    /** Pôr e tirar itens de uma lista no mesmo pedido. Um passo vazio ainda precisa ser perguntado. */
+    data class Edit(val note: String, val steps: List<NoteParser.Step>) : NoteOrder
+
     /** Falou de uma nota sem dizer o que fazer. */
     data object Unclear : NoteOrder
     data class Open(val note: String? = null) : NoteOrder
@@ -350,6 +353,7 @@ object NoteParser {
     fun parse(said: String, now: LocalDateTime, titles: List<String> = emptyList()): NoteOrder? {
         if (music.containsMatchIn(Said(said).soft)) return null
         Said(said).let { if (it.take(createList) != null) return createList(it) }
+        edit(said, titles)?.let { return it }
         val spoken = listNames(said, titles)
         val text = Said(spoken)
         val known = titles.map(Notes::key).toSet()
@@ -619,7 +623,7 @@ object NoteParser {
 
     // Verbos como "tirar" e "cortar" podem ser uma tarefa da lista.
     private val stepVerb = Regex(
-        "(?:^|(?<= ))(?<!nao )(?:(?:e|opa|ops|mas|agora) +)*(?:(remova|remove|apague|exclua|delete|retire)|(?:adicione|acrescente|inclua|coloque))(?: +|$)",
+        "(?:^|(?<= ))(?<!nao )(?:(?:e|opa|ops|mas|agora) +)*(?:(remova|remove|apague|apaga|exclua|delete|retire)|(?:adicion[ae]|acrescent[ae]|inclu[ai]|coloque|coloca))(?: +|$)",
     )
     private val fromList = Regex(" +(?:d[ae]|dess[ae]|dest[ae]) lista(?: .*)?$")
 
@@ -636,6 +640,76 @@ object NoteParser {
         }
     }
 
+    private val please = rule(PLEASE)
+    private val mention = rule("(?:^| )(?:(?:n|d|ness|dess|nest|dest)a|(?:em|para|pra) a) (?:minha )?listas?(?= |$)")
+    private val mentionLink = Regex(" +(?:(?:d[aeo]s?|chamad[ao]) +)?")
+
+    /** Tira "na lista mercado" de [text] e devolve o título; nulo, não falou de lista. Com [guess], aceita um título que não existe. */
+    private fun mentioned(text: Said, titles: List<String>, guess: Boolean = false): String? {
+        for (match in mention.findAll(text.soft).toList()) {
+            val from = match.range.last + 1
+            val start = mentionLink.matchAt(text.soft, from)?.range?.last?.plus(1) ?: from
+            val name = known(text, start, titles + titles.map { it.replace(listWord, "") } + titles.map(Notes::key))
+            if (name != null) {
+                val title = "lista " + text.part(name)
+                text.cut(match.range.first..name.last)
+                return title
+            }
+            val rest = text.soft.substring(from)
+            if (rest.isBlank() || stepVerb.matchAt(rest.trimStart(), 0) != null) {
+                text.cut(match.range)
+                return RECENT
+            }
+            if (!guess) continue
+            // O título vai até o próximo verbo.
+            val end = stepVerb.find(text.soft, start)?.range?.first ?: text.soft.length
+            val title = "lista " + text.part(start until end)
+            text.cut(match.range.first until end)
+            return title
+        }
+        return null
+    }
+
+    /** "Na lista mercado, adicione leite e remova os ovos": quem se corrige pode começar por qualquer um dos dois. */
+    private fun edit(said: String, titles: List<String>): NoteOrder.Edit? {
+        val text = Said(said)
+        text.take(polite)
+        if (listOf(agenda, message, elsewhere).any { it.containsMatchIn(text.soft) }) return null
+        val place = mentioned(text, titles, guess = true)
+        text.take(please)
+        val spoken = plain(text.original.trim(' ', ',', '.'))
+        if (stepVerb.matchAt(AppointmentParser.fold(spoken), 0) == null) return null
+        val steps = steps(spoken)
+        val bare = place != null && steps == listOf(Step(true, ""))
+        if (!bare && (steps.none { it.drop } || steps.all { it.drop })) return null
+        return NoteOrder.Edit(place ?: RECENT, steps.filterNot { !it.drop && (leadOnly.matches(it.text.lowercase()) || vague.matches(it.text.lowercase())) })
+    }
+
+    private val wish = Regex("^(?:adicionar|acrescentar|incluir|colocar|remover|apagar|excluir|retirar|tirar) ", RegexOption.IGNORE_CASE)
+    private val wishes = listOf(
+        "adicionar" to "adicione", "acrescentar" to "acrescente", "incluir" to "inclua", "colocar" to "coloque",
+        "remover" to "remova", "apagar" to "apague", "excluir" to "exclua", "retirar" to "retire", "tirar" to "retire",
+    )
+
+    /** "Quero adicionar café e remover o leite" vira ordem. "Adicione lavar louça e tirar o lixo" fica como está: são tarefas. */
+    private fun plain(spoken: String): String {
+        val start = spoken.replace(Regex("(^| e )(?:tire|tira|retira) ", RegexOption.IGNORE_CASE), "$1retire ")
+        if (!wish.containsMatchIn(start)) return start
+        return wishes.fold(start) { text, (from, to) -> text.replace(Regex("(^| e )$from ", RegexOption.IGNORE_CASE), "$1$to ") }
+    }
+
+    // Aqui o verbo só vale se o item existir: "tirar o lixo" pode ser uma tarefa.
+    private val maybeDrop = Regex("^ *(?:remover|retir(?:a|ar)|tir(?:e|a|ar)|apagar|exclu(?:i|ir)|risc(?:a|ar)|risque|cort(?:a|e|ar)) +")
+
+    /** O que foi dito no ditado de [note]. */
+    fun dictated(note: Note?, spoken: String, titles: List<String>): List<Step> {
+        val text = Said(spoken)
+        if (mentioned(text, titles) != null) steps(text.original.trim(' ', ',', '.')).let { if (it.any(Step::drop)) return it }
+        val item = maybeDrop.find(AppointmentParser.fold(spoken))?.let { spoken.substring(it.range.last + 1) }
+        if (note != null && item != null && NoteEdit.find(note, item).any { it.sure }) return listOf(Step(true, item))
+        return steps(spoken)
+    }
+
     /** O que tirar da lista: o texto dito ou o número do item. */
     fun dropped(text: String): NoteOrder.Erase? = looseErase("remova $text")
 
@@ -643,7 +717,7 @@ object NoteParser {
     fun mentions(spoken: String, titles: List<String>): Boolean {
         val soft = Said(spoken).soft.trim().replace(Regex(" +"), " ")
         val place = Regex("(?:^| )(?:d[ao]|n[ao]|a|o|ess[ea]|dess[ea]|ness[ea]) (?:minha )?(?:lista|nota)(?: d[aeo])? (.+)$").find(soft)?.groupValues?.get(1) ?: return false
-        return titles.any { title -> Notes.key(title).let { it.isNotEmpty() && it == Notes.key(place) } }
+        return titles.any { title -> Notes.key(title).let { it.isNotEmpty() && "${Notes.key(place)} ".startsWith("$it ") } }
     }
 
     fun capital(text: String) = text.replaceFirstChar { it.titlecase(BRAZIL) }

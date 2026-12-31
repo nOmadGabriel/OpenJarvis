@@ -93,8 +93,19 @@ class SpotifySearch(
                 if (!opened) return openSearch(answer.order)
                 // Sem o controle de música não dá para conferir, mas o endereço costuma tocar.
                 if (!access) return end(Result.UNSURE)
+                // Um endereço que não vale no Brasil faz o Spotify tocar outra música.
+                val exact = answer.order.song != null || answer.order.artist == null
+                fun playing() {
+                    if (!exact) return end(Result.PLAYING)
+                    await(current, SETTLE_MS, { sound().let { it?.track == null || asked(it, track) } }) { right ->
+                        if (right) return@await end(Result.PLAYING)
+                        note("O Spotify tocou outra: ${describe(sound())}")
+                        music.pause()
+                        openSearch(answer.order)
+                    }
+                }
                 await(current, OPEN_MS, { started(before, track) }) { playing ->
-                    if (playing) return@await end(Result.PLAYING)
+                    if (playing) return@await playing()
                     // Ao abrir, o Spotify volta parado na última música ouvida: dar o play nela tocaria a errada.
                     val now = sound()
                     val loaded = now != null && (asked(now, track) || (before?.track != null && now.track != null && now.track != before.track))
@@ -102,7 +113,7 @@ class SpotifySearch(
                     val again = if (loaded) resume() else music.openTrack(track.address)
                     note("${if (loaded) "Tocar o que carregou" else "Abrir a música de novo"}: ${yes(again)}")
                     await(current, AGAIN_MS, { started(before, track) }) { finally ->
-                        end(if (finally) Result.PLAYING else Result.OPENED)
+                        if (finally) playing() else end(Result.OPENED)
                     }
                 }
             }
@@ -131,7 +142,7 @@ class SpotifySearch(
 
     private fun asked(now: Sound, found: TrackFinder.Found) = now.track != null &&
         (now.id != null && found.address.endsWith(":${now.id}") ||
-            AppointmentParser.fold(now.track).startsWith(AppointmentParser.fold(found.song.title)))
+            TrackFinder.sameTitle(now.track, found.song.title))
 
     /** Começou se está tocando e a faixa mudou ou é a pedida. A música antiga voltando a tocar não conta. */
     private fun started(before: Sound?, found: TrackFinder.Found): Boolean {
@@ -166,6 +177,7 @@ class SpotifySearch(
     private companion object {
         const val UNLOCK_MS = 25_000L
         const val OPEN_MS = 8_000L
+        const val SETTLE_MS = 2_500L
         const val AGAIN_MS = 6_000L
         val PLAYING = setOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING)
     }

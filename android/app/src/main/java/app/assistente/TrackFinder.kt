@@ -48,7 +48,15 @@ class TrackFinder(
             }
             return song(order, songs, others, note)
         }
-        return song(order, songs(order, note), others, note)
+        val songs = songs(order, note)
+        // "A música Charlie Brown Jr" costuma ser o cantor, não a faixa com o nome dele.
+        if (order.artist == null && songs.firstOrNull().let { it == null || same(core(it.title), it.artist) }) {
+            artist(Command.Play(order.query, artist = order.query), emptyList(), 0, note)?.let { artist ->
+                note("Artista: ${artist.name}, ${artist.fans} fãs")
+                byArtist(artist.name, artist.id, note)?.let { return Answer(it, Command.Play(artist.name, artist = artist.name)) }
+            }
+        }
+        return song(order, songs, others, note)
     }
 
     private fun song(order: Command.Play, songs: List<Song>, others: List<Command.Play>, note: (String) -> Unit): Answer {
@@ -217,6 +225,12 @@ class TrackFinder(
             }
             return songs.filter(::fits).sortedByDescending(::weight)
                 .distinctBy { AppointmentParser.fold("${it.title}|${it.artist}") }.take(MANY)
+        }
+
+        /** [playing] é o título com o artista depois da vírgula. Ignora "(feat. Fulano)" e "Ao vivo". */
+        fun sameTitle(playing: String, title: String): Boolean {
+            val (now, asked) = listOf(playing, title).map { plain(core(it)) }
+            return asked.isNotEmpty() && (now.startsWith(asked) || resembles(core(title), core(playing.substringBeforeLast(","))) || AppointmentParser.fold(playing).startsWith(AppointmentParser.fold(title)))
         }
 
         private fun core(title: String) = title.replace(extra, "").trim().ifEmpty { title }

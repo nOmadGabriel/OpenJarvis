@@ -5,6 +5,8 @@ import java.io.File
 import java.io.IOException
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -36,6 +38,27 @@ class TrackFinderTest {
         assertNull(first("toca música para dormir", Song("Para Dormir Contigo Otra Vez", "Villa Carino", 273_029), Song("Para Dormir a un Elefante", "Cantajuego", 300_000)))
         assertNull(first("toca minha playlist de treino", Song("Treino", "Alguém", 500_000)))
         assertNull(first("toca Yellow da banda Coldplay", Song("Yellow", "Outra Banda", 500_000)))
+    }
+
+    @Test
+    fun `confere se tocou a musica pedida`() {
+        assertTrue(TrackFinder.sameTitle("Samurai - Ao Vivo, Djavan", "Samurai"))
+        assertTrue(TrackFinder.sameTitle("Que País É Este, Legião Urbana", "Que País É Esse"))
+        assertFalse(TrackFinder.sameTitle("Eu Te Devoro, Djavan", "Samurai"))
+    }
+
+    @Test
+    fun `musica com o nome do artista e o artista`() {
+        val found = TrackFinder { address, body ->
+            when {
+                body != null -> """[{"artist_name":"Charlie Brown Jr.","track_name":"Zóio de Lula","spotify_track_ids":["$id"]}]"""
+                "/top" in address -> """{"data":[{"title":"Zóio de Lula","artist":{"name":"Charlie Brown Jr."},"rank":9}]}"""
+                "/artist" in address -> """{"data":[{"id":7,"name":"Charlie Brown Jr.","nb_fan":2000000}]}"""
+                else -> """{"data":[{"title":"Charlie Brown Jr.","artist":{"name":"Charlie Brown Jr."},"rank":9}]}"""
+            }
+        }.find(Command.Play("Charlie Brown Jr", song = "Charlie Brown Jr"))
+        assertEquals("Zóio de Lula", found.found?.song?.title)
+        assertEquals("Charlie Brown Jr.", found.order.artist)
     }
 
     @Test
